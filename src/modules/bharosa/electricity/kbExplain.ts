@@ -18,6 +18,9 @@ export function classifyCharges(charges: BillCharge[], lang: GuideLang, units: n
   const explained: string[] = []
 
   for (const c of charges) {
+    // Never present unclear OCR lines as fact (Issue 4)
+    if (!c.clear || c.amount_inr == null) continue
+
     const ex = explainFromKb(c.label, c.amount_inr, lang, { units, loadKw })
     const rec = matchKbRecord(c.label)
 
@@ -26,28 +29,31 @@ export function classifyCharges(charges: BillCharge[], lang: GuideLang, units: n
       explained.push(`${ex.title}${c.amount_inr != null ? ` (${money(c.amount_inr, lang)})` : ''}: ${ex.body}`)
       continue
     }
-    // Totals / payable lines are stated once at the top — don't spam “not a charge” for each
+    // Totals / payable lines are stated once at the top — don't spam
     if (rec?.id === 'kb-totals') continue
-    // Zero advance is noise on most bills — only call out when money was applied
+    // Zero advance is noise
     if (rec?.id === 'kb-advance-payment' && (c.amount_inr == null || c.amount_inr === 0)) continue
+    // Zero-value lines clutter the first reply (Issue 6)
+    if (c.amount_inr === 0) continue
 
     explained.push(`${ex.title}${c.amount_inr != null ? ` (${money(c.amount_inr, lang)})` : ''}: ${ex.body}`)
 
     if (ex.attention || ex.status === 'unverified' || ex.status === 'disabled' || ex.status === 'unknown' || ex.status === 'partial') {
-      attention.push({ charge: c, text: ex.body })
+      // Only call out non-zero attention items
+      if ((c.amount_inr ?? 0) !== 0) attention.push({ charge: c, text: ex.body })
       continue
     }
     if (ex.lumpable && c.amount_inr != null) {
       lump.push({ charge: c, title: ex.title, amount: c.amount_inr })
       continue
     }
-    attention.push({ charge: c, text: ex.body })
+    if ((c.amount_inr ?? 0) !== 0) attention.push({ charge: c, text: ex.body })
   }
 
   return { energy, lump, attention, explained }
 }
 
-/** Manager §4 first-message shape after confirmation. */
+/** Manager §4 / Example A — 3–4 plain sentences; no charge dump (Issue 6). */
 export function buildFirstBillReply(args: {
   reading: BillReading
   history: BillMonthPoint[]
@@ -58,104 +64,96 @@ export function buildFirstBillReply(args: {
   const due = reading.due_date
   const units = reading.units
   const loadKw = reading.contracted_load_kw
-  const { energy, lump, attention, explained } = classifyCharges(reading.charges, lang, units, loadKw)
+  const period = reading.billing_period
+  const { energy, lump, attention } = classifyCharges(reading.charges, lang, units, loadKw)
 
   const energyAmt = energy[0]?.charge.amount_inr
   const lumpSum = lump.reduce((s, x) => s + x.amount, 0)
+  const residual =
+    total != null && energyAmt != null ? Math.round((total - energyAmt) * 100) / 100 : lumpSum || null
   const parts: string[] = []
 
   if (lang === 'te') {
     parts.push(
-      `చదివాను. ఈ నెల కట్టాల్సిన మొత్తం ${total != null ? money(total, lang) : 'స్పష్టం కాలేదు'}${due ? `, గడువు ${due}` : ''}.`,
+      `${period ? period + ' బిల్లు' : 'ఈ నెల బిల్లు'} ${total != null ? money(total, lang) : 'స్పష్టం కాలేదు'}${due ? `, కట్టాల్సిన తేదీ ${due}` : ''}.`,
     )
     if (units != null && energyAmt != null) {
-      parts.push(`పెద్ద భాగం కరెంట్ ఛార్జీ: ${units} యూనిట్లకు ${money(energyAmt, lang)}.`)
+      parts.push(`ఈ నెల ${units} యూనిట్లు — వాటి ఛార్జీ ${money(energyAmt, lang)}.`)
     } else if (units != null) {
       parts.push(`యూనిట్లు: ${units}.`)
     }
-    if (lump.length) {
+    if (residual != null && residual > 0 && lump.length) {
       const names = lump.map((x) => x.title).join(', ')
-      parts.push(`మిగిలిన ${money(lumpSum, lang)} — ${names} కలిపి.`)
+      parts.push(`మిగతా ${money(residual, lang)} — ${names} కలిపి.`)
+    } else if (residual != null && residual > 0) {
+      parts.push(`మిగతా ${money(residual, lang)} ఇతర ఛార్జీలు.`)
     }
+    parts.push('ఏదైనా ఛార్జీ వివరాలు కావాలంటే అడగండి.')
   } else if (lang === 'hi') {
     parts.push(
-      `पढ़ लिया। इस महीने की रकम ${total != null ? money(total, lang) : 'साफ़ नहीं'}${due ? `, नियत तारीख ${due}` : ''}.`,
+      `${period ? period + ' बिल' : 'इस महीने का बिल'} ${total != null ? money(total, lang) : 'साफ़ नहीं'}${due ? `, नियत तारीख ${due}` : ''}.`,
     )
     if (units != null && energyAmt != null) {
-      parts.push(`सबसे बड़ा हिस्सा ऊर्जा शुल्क: ${units} यूनिट पर ${money(energyAmt, lang)}.`)
+      parts.push(`इस महीने ${units} यूनिट — उनका शुल्क ${money(energyAmt, lang)}.`)
     } else if (units != null) {
       parts.push(`यूनिट: ${units}.`)
     }
-    if (lump.length) {
+    if (residual != null && residual > 0 && lump.length) {
       const names = lump.map((x) => x.title).join(', ')
-      parts.push(`बाकी ${money(lumpSum, lang)} — ${names} मिलाकर.`)
+      parts.push(`बाकी ${money(residual, lang)} — ${names} मिलाकर.`)
+    } else if (residual != null && residual > 0) {
+      parts.push(`बाकी ${money(residual, lang)} अन्य शुल्क.`)
     }
+    parts.push('किसी शुल्क का विवरण चाहिए तो पूछें।')
   } else {
     parts.push(
-      `Here is what I read. Amount to pay this month: ${total != null ? money(total, lang) : 'not clear'}${due ? `, due ${due}` : ''}.`,
+      `${period ? `Your ${period} bill` : 'Your bill this month'} is ${total != null ? money(total, lang) : 'not clear'}${due ? `, due ${due}` : ''}.`,
     )
     if (units != null && energyAmt != null) {
-      parts.push(`Main part is energy charges: ${units} units for ${money(energyAmt, lang)}.`)
+      parts.push(`You used ${units} units — that charge is ${money(energyAmt, lang)}.`)
     } else if (units != null) {
       parts.push(`Units: ${units}.`)
     }
-    if (lump.length) {
+    if (residual != null && residual > 0 && lump.length) {
       const names = lump.map((x) => x.title).join(', ')
-      parts.push(`The remaining ${money(lumpSum, lang)} covers ${names}.`)
+      parts.push(`The remaining ${money(residual, lang)} covers ${names}.`)
+    } else if (residual != null && residual > 0) {
+      parts.push(`The remaining ${money(residual, lang)} is other charges.`)
     }
+    parts.push('Ask if you want any charge in detail.')
   }
 
-  for (const a of attention) {
+  // Only flag non-zero items that need attention — never dump every line
+  for (const a of attention.slice(0, 2)) {
     parts.push(a.text)
   }
 
-  // Same-service comparison
   if (history.length >= 2) {
     const prev = history[history.length - 2]!
     const curr = history[history.length - 1]!
     const dUnits = curr.units - prev.units
-    const dTotal = curr.total_inr - prev.total_inr
+    const dTotal = Math.round(curr.total_inr - prev.total_inr)
     if (lang === 'te') {
       parts.push(
-        `గత బిల్లు (${prev.period}): ${prev.units} యూనిట్లు, ${money(prev.total_inr, lang)}. యూనిట్లు ${dUnits >= 0 ? dUnits + ' ఎక్కువ' : Math.abs(dUnits) + ' తక్కువ'}; మొత్తం తేడా ${money(Math.abs(dTotal), lang)}.`,
+        `${prev.period} నుంచి: యూనిట్లు ${dUnits >= 0 ? dUnits + ' ఎక్కువ' : Math.abs(dUnits) + ' తక్కువ'}, బిల్లు ${money(Math.abs(dTotal), lang)} ${dTotal >= 0 ? 'పెరిగింది' : 'తగ్గింది'}.`,
       )
     } else if (lang === 'hi') {
       parts.push(
-        `पिछला बिल (${prev.period}): ${prev.units} यूनिट, ${money(prev.total_inr, lang)}. यूनिट ${dUnits >= 0 ? dUnits + ' ज़्यादा' : Math.abs(dUnits) + ' कम'}; कुल अंतर ${money(Math.abs(dTotal), lang)}.`,
+        `${prev.period} से: यूनिट ${dUnits >= 0 ? dUnits + ' ज़्यादा' : Math.abs(dUnits) + ' कम'}, बिल ${money(Math.abs(dTotal), lang)} ${dTotal >= 0 ? 'बढ़ा' : 'घटा'}.`,
       )
     } else {
       parts.push(
-        `Compared with ${prev.period}: ${prev.units} units, ${money(prev.total_inr, lang)}. Units ${dUnits >= 0 ? dUnits + ' more' : Math.abs(dUnits) + ' fewer'}; total difference ${money(Math.abs(dTotal), lang)}.`,
+        `From ${prev.period}: units ${dUnits >= 0 ? dUnits + ' more' : Math.abs(dUnits) + ' fewer'}, bill ${money(Math.abs(dTotal), lang)} ${dTotal >= 0 ? 'higher' : 'lower'}.`,
       )
     }
   }
 
-  // Detailed explanations (for follow-ups / full dump after first beat)
-  parts.push('')
   parts.push(
     lang === 'te'
-      ? 'ప్రతి ఛార్జ్ వివరం:'
+      ? 'ఇది సమాచారం మాత్రమే — భరోసా ఫిర్యాదు ఫైల్ చేయదు.'
       : lang === 'hi'
-        ? 'हर शुल्क का विवरण:'
-        : 'Each charge in plain words:',
-  )
-  parts.push(explained.join('\n\n'))
-
-  parts.push('')
-  parts.push(
-    lang === 'te'
-      ? "తదుపరి బిల్లు అంచనా ఇంకా చూపను — నమ్మదగిన ఫోర్‌కాస్ట్ విధానం ధృవీకరించే వరకు గత బిల్లులు మాత్రమే. 'ఫిక్స్డ్ ఛార్జీ ఏంటి?' అని అడగొచ్చు."
-      : lang === 'hi'
-        ? "अगले बिल का अनुमान अभी नहीं — विश्वसनीय विधि जाँच तक सिर्फ़ पिछले बिल। 'फिक्स्ड चार्ज क्या है?' पूछ सकते हैं।"
-        : "I am not showing a next-bill forecast until the method is validated on held-out bills. You can ask “What is fixed charge?” about this bill.",
-  )
-
-  parts.push(
-    lang === 'te'
-      ? 'ఇది సమాచారం మాత్రమే. భరోసా ఫిర్యాదు ఫైల్ చేయదు / ఆఫీసుకు పంపదు.'
-      : lang === 'hi'
-        ? 'यह केवल जानकारी है। भरोसा शिकायत दर्ज नहीं करता / दफ़्तर नहीं भेजता।'
-        : 'This is information only. Bharosa does not file or follow up a complaint from this bill flow.',
+        ? 'यह केवल जानकारी है — भरोसा शिकायत दर्ज नहीं करता।'
+        : 'This is information only — Bharosa does not file a complaint from this flow.',
   )
 
   return parts.filter(Boolean).join('\n')
@@ -168,10 +166,10 @@ export function answerChargeQuestion(
   resumeConfirm = false,
 ): string | null {
   const q =
-    /(?:what|whats|what's|explain|ఏంటి|ఏమిటి|क्या|मतलब).{0,40}(fixed|energy|duty|customer|cust|surcharge|arrears|acd|fsa|fca|subsidy|gruha|ఫిక్స్|ఎనర్జీ|డ్యూటీ|సర్.?ఛార్జ్|बकाया|फिक्स्ड|ऊर्जा)/i.test(
+    /(?:what|whats|what's|explain|tell\s*me|ఏంటి|ఏమిటి|क्या|मतलब).{0,40}(fixed|energy|duty|customer|cust|surcharge|arrears|acd|fsa|fca|subsidy|gruha|lpsc|dps|ఫిక్స్|ఎనర్జీ|డ్యూటీ|సర్.?ఛార్జ్|बकाया|फिक्स्ड|ऊर्जा)/i.test(
       text,
     ) ||
-    /^(fixed|energy|duty|customer)\s*(charges?)?\??$/i.test(text.trim())
+    /^(fixed|energy|duty|customer|lpsc|dps)\s*(charges?)?\??$/i.test(text.trim())
   if (!q) return null
 
   const pick =
@@ -193,23 +191,27 @@ export function answerChargeQuestion(
                     ? 'GRUHA JYOTHI'
                     : /subsidy|సబ్సిడీ|सब्सिडी/i.test(text)
                       ? 'SUBSIDY'
-                      : /surcharge|సర్.?ఛార్జ్|सरचार्ज/i.test(text)
-                        ? 'SURCHARGE'
+                      : /lpsc|dps|surcharge|సర్.?ఛార్జ్|सरचार्ज/i.test(text)
+                        ? 'LPSC'
                         : null
 
   if (!pick) return null
-  const fromBill = reading?.charges.find((c) => matchKbRecord(c.label)?.match_labels.some((m) => m.includes(pick.split(' ')[0]!)) || canonicalizeIncludes(c.label, pick))
-  const amount = fromBill?.amount_inr ?? null
+  const fromBill = reading?.charges.find(
+    (c) =>
+      matchKbRecord(c.label)?.match_labels.some((m) => m.includes(pick.split(' ')[0]!)) ||
+      canonicalizeIncludes(c.label, pick),
+  )
+  const amount = fromBill?.clear ? fromBill.amount_inr : fromBill?.amount_inr ?? null
   const ex = explainFromKb(pick, amount, lang, {
     units: reading?.units ?? null,
     loadKw: reading?.contracted_load_kw ?? null,
   })
   const resume =
     lang === 'te'
-      ? '\n\nబిల్లు కొనసాగింపు: సరియైతే *Correct*, మార్పు ఉంటే *Fix* చెప్పండి.'
+      ? '\n\nబిల్లు కొనసాగింపు: సరియైతే సాధారణంగా చెప్పండి, మార్పు ఉంటే విలువ టైప్ చేయండి.'
       : lang === 'hi'
-        ? '\n\nबिल जारी: सही हो तो *Correct*, बदलाव हो तो *Fix*।'
-        : '\n\nBack to your bill: reply *Correct* if the read-back is right, or *Fix* to change a value.'
+        ? '\n\nबिल जारी: सही हो तो आम भाषा में कहें, बदलाव हो तो मान टाइप करें।'
+        : '\n\nBack to your bill: say it looks right in normal words, or type the corrected value.'
   return `${ex.body}${resumeConfirm ? resume : ''}`
 }
 
@@ -231,6 +233,8 @@ export function userFacingField(key: string, lang: GuideLang): string {
     service_no: { en: 'service number', te: 'సర్వీస్ నంబర్', hi: 'सर्विस नंबर' },
     ukscno: { en: 'service number', te: 'సర్వీస్ నంబర్', hi: 'सर्विस नंबर' },
     due_date: { en: 'due date', te: 'గడువు', hi: 'नियत तारीख' },
+    energy: { en: 'energy charges', te: 'ఎనర్జీ ఛార్జీ', hi: 'ऊर्जा शुल्क' },
+    charges: { en: 'some charge lines', te: 'కొన్ని ఛార్జీ లైన్లు', hi: 'कुछ शुल्क पंक्तियाँ' },
   }
   return map[k]?.[lang] ?? key.replace(/_/g, ' ')
 }

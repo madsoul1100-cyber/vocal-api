@@ -284,3 +284,99 @@ export function parseTelinfyFailures(body: unknown): Array<{ recipient: string; 
   }
   return out
 }
+
+// ---------------------------------------------------------------------------
+// Telinfy inbox (chattingconsole) webhook — Settings → Integrations → Webhook
+// ---------------------------------------------------------------------------
+//
+// Events: message_created (sent AND received), conversation_created, conversation_resolved.
+// The exact payload is not documented publicly, so this reads the common inbox-style shape
+// defensively and ONLY accepts messages that are clearly incoming from the customer.
+// Anything else returns [] — outgoing messages (including our own bot replies) must never
+// reach the chatbot, or it would answer itself in a loop.
+
+function firstStr(...vals: unknown[]): string {
+  for (const v of vals) {
+    const s = asStr(v).trim()
+    if (s) return s
+  }
+  return ''
+}
+
+/** True only when the event says the message came from the customer. */
+function isIncoming(m: Obj): boolean {
+  const t = m.message_type ?? m.messageType ?? m.direction ?? m.type_of_message
+  if (t === 0 || t === '0') return true // inbox-style enum: 0 = incoming
+  const s = asStr(t).toLowerCase()
+  if (s === 'incoming' || s === 'inbound' || s === 'received') return true
+  if (s) return false
+  // No direction field: fall back to the sender type, and only accept a contact/customer.
+  const st = firstStr(m.sender_type, m.senderType, asObj(m.sender).type).toLowerCase()
+  return st === 'contact' || st === 'customer' || st === 'user'
+}
+
+export function parseTelinfyConsoleInbound(body: unknown): InboundWhatsApp[] {
+  const root = asObj(body)
+  const event = firstStr(root.event, root.event_type, root.eventType, root.type).toLowerCase()
+  if (event && !/message[._ ]?created/.test(event)) return []
+
+  const m = Object.keys(asObj(root.message)).length ? asObj(root.message) : asObj(root.data).id ? asObj(root.data) : root
+  if (!isIncoming(m)) return []
+  if (m.private === true || m.is_private === true) return [] // internal agent notes
+
+  const conv = asObj(m.conversation ?? root.conversation)
+  const sender = asObj(m.sender ?? root.sender ?? asObj(conv.meta).sender ?? root.contact)
+  const from = firstStr(
+    sender.phone_number,
+    sender.phoneNumber,
+    sender.phone,
+    sender.wa_id,
+    asObj(conv.contact_inbox).source_id,
+    m.from,
+    root.from,
+  ).replace(/\D/g, '')
+  const messageId = firstStr(m.source_id, m.wamid, m.id, root.id)
+  if (!from || !messageId) return []
+
+  const base = {
+    messageId,
+    from,
+    name: firstStr(sender.name, sender.profile_name) || null,
+  }
+  const text = firstStr(m.content, m.text, asObj(m.text).body, m.body)
+
+  const attachments = Array.isArray(m.attachments) ? m.attachments.map(asObj) : []
+  const att = attachments[0]
+  if (att) {
+    const ft = firstStr(att.file_type, att.fileType, att.type).toLowerCase()
+    if (ft === 'location') {
+      const lat = Number(att.coordinates_lat ?? att.latitude)
+      const lng = Number(att.coordinates_long ?? att.longitude)
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        return [{ ...base, kind: 'location', providerType: 'location', text: `My location: ${lat}, ${lng}`, location: { lat, lng } }]
+      }
+    }
+    return [{ ...base, kind: 'media', providerType: ft || 'file', text, hasImage: ft === 'image' || ft === 'file' }]
+  }
+  if (!text) return []
+  return [{ ...base, kind: 'text', providerType: 'text', text }]
+}
+
+/** Payload structure with every value replaced by its type — safe to log (no text, no phone numbers). */
+export function describeShape(v: unknown, depth = 0): unknown {
+  if (depth > 4) return '…'
+  if (Array.isArray(v)) return v.length ? [describeShape(v[0], depth + 1)] : []
+  if (v && typeof v === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, val] of Object.entries(v as Obj)) {
+      // Enum-like fields are useful for debugging and carry no personal data.
+      if (/^(event|event_type|type|message_type|direction|status|file_type|sender_type|private)$/.test(k) && (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean')) {
+        out[k] = val
+      } else {
+        out[k] = describeShape(val, depth + 1)
+      }
+    }
+    return out
+  }
+  return v === null ? 'null' : typeof v
+}

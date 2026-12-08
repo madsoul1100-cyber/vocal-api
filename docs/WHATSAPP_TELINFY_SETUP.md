@@ -32,7 +32,7 @@ User ◄──WhatsApp── Meta ◄── Telinfy ◄──POST── sendWhat
 
 ```bash
 TELINFY_API_KEY=...                       # from Telinfy
-TELINFY_WEBHOOK_TOKEN=$(openssl rand -hex 24)
+TELINFY_WEBHOOK_TOKEN=$(openssl rand -hex 24)   # keep only in .env.local, never commit
 # Optional overrides (defaults shown in .env.example):
 # TELINFY_TEXT_URL=https://api.telinfy.net/gaca/whatsapp/message/direct
 # TELINFY_TEXT_AUTH_HEADER=Api-Key
@@ -53,6 +53,26 @@ Give Telinfy this inbound URL (they register it for the WABA):
 
 ```
 https://prod.my-leader.in/webhooks/telinfy/whatsapp?token=<TELINFY_WEBHOOK_TOKEN>
+```
+
+## Telinfy side (hub.telinfy.com) — checklist
+
+1. **Do NOT create a chatbot in ChatBot Builder**, and ask support to keep `chatbotEnabled` and
+   `quickReplyEnabled` **off** for the WABA — otherwise Telinfy's bot replies alongside ours.
+2. **Get the API key** (Developer APIs page, or from Telinfy support). Confirm it is valid for
+   `POST https://api.telinfy.net/gaca/whatsapp/message/direct` with header `Api-Key` (send test below).
+3. **Partner Webhook URL** — Telinfy support registers it (it is a paid add-on on their side):
+   `https://prod.my-leader.in/webhooks/telinfy/whatsapp?token=<TELINFY_WEBHOOK_TOKEN>`
+   Ask them to forward **incoming messages and status updates** in Meta Cloud API format.
+4. Recharge the wallet — each 24h service conversation is billed per Meta rates.
+
+## Send test (checks the API key + endpoint)
+
+```bash
+curl -sS -X POST https://api.telinfy.net/gaca/whatsapp/message/direct \
+  -H "Api-Key: $TELINFY_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"to":"+91XXXXXXXXXX","type":"text","text":{"previewUrl":false,"body":"Hello from Bharosa"}}'
+# The +91 number must have messaged the business number in the last 24h (free text only works then).
 ```
 
 ## Test without WhatsApp

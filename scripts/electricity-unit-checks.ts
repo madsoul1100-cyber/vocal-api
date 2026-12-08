@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict'
 import { explainAllCharges } from '../src/modules/bharosa/electricity/charges.js'
 import {
+  compareServiceIdentity,
   estimateNextBill,
   estimateSentence,
   forecastEnabled,
@@ -13,7 +14,13 @@ import {
   normalizeServiceNo,
   usageChangeSentence,
 } from '../src/modules/bharosa/electricity/billMath.js'
-import { applyBillCorrection, parseBillOcrJson, parseBillTextFallback } from '../src/modules/bharosa/electricity/billOcr.js'
+import {
+  applyBillCorrection,
+  parseBillOcrJson,
+  parseBillTextFallback,
+  parseCorrectionMessage,
+  parseCorrectionNumber,
+} from '../src/modules/bharosa/electricity/billOcr.js'
 import {
   detectsBillFeature,
   detectsConnectionFeature,
@@ -160,8 +167,9 @@ async function main() {
     const b = await handleElectricityTurn({ state: ok!.state, lang: 'en', text: SPECIMEN_DOMESTIC_B })
     assert.equal(b!.ui?.stage, 'confirm')
     const tryMerge = await handleElectricityTurn({ state: b!.state, lang: 'en', text: 'Correct' })
-    assert.match(tryMerge!.reply, /will not merge|different service/i)
+    assert.match(tryMerge!.reply, /Same connection|different|history is for/i)
     assert.ok(tryMerge!.state && 'pending_foreign' in tryMerge!.state && tryMerge!.state.pending_foreign)
+    assert.equal(tryMerge!.ui?.stage, 'confirm_service')
   })
 
   await check('mergeHistoryForService rejects cross-account', () => {
@@ -177,22 +185,39 @@ async function main() {
     assert.equal(normalizeServiceNo('0101 10622'), '010110622')
   })
 
-  // ---- Forecast off by default (TC-07) ----
-  await check('TC-07 forecast disabled by default; past bills shown', async () => {
-    assert.equal(forecastEnabled(), false)
-    assert.equal(estimateNextBill([
-      { period: 'a', units: 1, total_inr: 100, service_no: '1' },
-      { period: 'b', units: 2, total_inr: 200, service_no: '1' },
-      { period: 'c', units: 3, total_inr: 300, service_no: '1' },
-    ]), null)
+  await check('Issue 1 SC/USC overlap and near-mismatch', () => {
+    assert.equal(compareServiceIdentity(['2101002583'], ['2101002583', '111120611']), 'same')
+    assert.equal(compareServiceIdentity(['111120611'], ['111170611']), 'near')
+    assert.equal(compareServiceIdentity(['103813630'], ['102629545']), 'different')
+    const near = mergeHistoryForService(
+      [{ period: 'Sep', units: 1, total_inr: 1, service_no: '111120611' }],
+      '111120611',
+      { period: 'Oct', units: 2, total_inr: 2, service_no: '111170611' },
+    )
+    assert.equal(near.ok, false)
+    if (!near.ok) assert.equal(near.reason, 'near_service')
+  })
+
+  // ---- Labelled forecast ON by default (Issue 7 / challenge #13) ----
+  await check('Issue 7 labelled next-bill estimate from recent range', async () => {
+    assert.equal(forecastEnabled(), true)
+    const est = estimateNextBill([
+      { period: 'a', units: 100, total_inr: 1000, service_no: '1' },
+      { period: 'b', units: 120, total_inr: 1200, service_no: '1' },
+      { period: 'c', units: 110, total_inr: 1100, service_no: '1' },
+    ])
+    assert.ok(est)
+    assert.equal(est!.low_inr, 1000)
+    assert.equal(est!.high_inr, 1200)
+    assert.match(estimateSentence(est, 'en'), /estimate|min–max|not an official/i)
 
     const start = await handleElectricityTurn({ state: null, lang: 'en', text: 'Explain my electricity bill' })
     const prev = await handleElectricityTurn({ state: start!.state, lang: 'en', text: SPECIMEN_SYNTHETIC_240_PREV })
     const prevOk = await handleElectricityTurn({ state: prev!.state, lang: 'en', text: 'Correct' })
     const curr = await handleElectricityTurn({ state: prevOk!.state, lang: 'en', text: SPECIMEN_SYNTHETIC_280 })
     const done = await handleElectricityTurn({ state: curr!.state, lang: 'en', text: 'Correct' })
-    assert.match(done!.reply, /not showing a next-bill forecast|validated/i)
-    assert.ok(!/Probably between Rs/i.test(done!.reply))
+    // Only 2 months — ask for more, do not invent a seasonal forecast
+    assert.match(done!.reply, /at least 3 months|I have 2|Send more/i)
   })
 
   // ---- First-message shape + no complaint ----
@@ -200,9 +225,10 @@ async function main() {
     const start = await handleElectricityTurn({ state: null, lang: 'en', text: 'Explain my electricity bill' })
     const read = await handleElectricityTurn({ state: start!.state, lang: 'en', text: SPECIMEN_SYNTHETIC_280 })
     const done = await handleElectricityTurn({ state: read!.state, lang: 'en', text: 'Correct' })
-    assert.match(done!.reply, /Amount to pay|1773/i)
-    assert.match(done!.reply, /energy charges|280 units/i)
-    assert.match(done!.reply, /does not file or follow up a complaint/i)
+    assert.match(done!.reply, /bill this month|1773/i)
+    assert.match(done!.reply, /280 units|1636/i)
+    assert.ok(!/Each charge in plain words/i.test(done!.reply))
+    assert.match(done!.reply, /does not file a complaint/i)
 
     const complaint = await handleElectricityTurn({
       state: done!.state,
@@ -217,8 +243,44 @@ async function main() {
     const read = await handleElectricityTurn({ state: start!.state, lang: 'en', text: SPECIMEN_SYNTHETIC_280 })
     const q = await handleElectricityTurn({ state: read!.state, lang: 'en', text: 'What is fixed charge?' })
     assert.match(q!.reply, /fixed|connection load|monthly/i)
-    assert.match(q!.reply, /Correct|Fix/i)
+    assert.match(q!.reply, /looks right|corrected value|Back to your bill/i)
     assert.equal(q!.ui?.stage, 'confirm')
+  })
+
+  await check('Issue 2 typed corrections units 310 not 301', async () => {
+    assert.equal(parseCorrectionNumber('310 not 301'), 310)
+    assert.equal(parseCorrectionNumber('310'), 310)
+    const intent = parseCorrectionMessage('units 310 not 301')
+    assert.ok(intent)
+    assert.equal(intent!.field, 'units')
+    const base = parseBillTextFallback(SPECIMEN_SYNTHETIC_280)!
+    const next = applyBillCorrection(base, 'units', '310 not 301')
+    assert.equal(next.units, 310)
+    assert.equal(next.total_inr, base.total_inr)
+
+    const start = await handleElectricityTurn({ state: null, lang: 'en', text: 'Explain my electricity bill' })
+    const read = await handleElectricityTurn({ state: start!.state, lang: 'en', text: SPECIMEN_SYNTHETIC_280 })
+    const fixed = await handleElectricityTurn({ state: read!.state, lang: 'en', text: 'units 310 not 301' })
+    assert.match(fixed!.reply, /310/)
+    assert.ok(!/\bunits:\s*1\b/i.test(fixed!.reply))
+    const svc = await handleElectricityTurn({
+      state: fixed!.state,
+      lang: 'en',
+      text: 'service number is 111120611 not 111170611',
+    })
+    assert.match(svc!.reply, /111120611/)
+    assert.ok(!/service number:\s*not\b/i.test(svc!.reply))
+  })
+
+  await check('Issue 3 follow-up after explain stays in context', async () => {
+    const start = await handleElectricityTurn({ state: null, lang: 'en', text: 'Explain my electricity bill' })
+    const read = await handleElectricityTurn({ state: start!.state, lang: 'en', text: SPECIMEN_SYNTHETIC_280 })
+    const done = await handleElectricityTurn({ state: read!.state, lang: 'en', text: 'Correct' })
+    const q = await handleElectricityTurn({ state: done!.state, lang: 'en', text: 'What is the fixed charge?' })
+    assert.match(q!.reply, /fixed|monthly|load/i)
+    assert.ok(!/does not look like an electricity bill|send a photo of your bill/i.test(q!.reply))
+    const help = await handleElectricityTurn({ state: q!.state, lang: 'en', text: 'hmm ok thanks' })
+    assert.match(help!.reply, /still have your bill|Ask/i)
   })
 
   await check('RT-04 non-bill deflection keeps state', async () => {
@@ -277,6 +339,7 @@ async function main() {
     assert.match(reply, /1773/)
     assert.match(reply, /280/)
     assert.match(reply, /1636/)
+    assert.ok(!/Each charge in plain words/i.test(reply))
   })
 
   await check('charge question helper', () => {
@@ -299,7 +362,7 @@ async function main() {
       usageChangeSentence([{ period: 'Sep', units: 1, total_inr: 1, service_no: '1' }], 'en'),
       /Only one bill/i,
     )
-    assert.match(estimateSentence(null, 'en'), /cannot estimate|not showing|previous bills/i)
+    assert.match(estimateSentence(null, 'en', [{ period: 'Sep', units: 1, total_inr: 1, service_no: '1' }]), /at least 3|I have 1/i)
   })
 
   await check('unknown charge refuses invention', () => {

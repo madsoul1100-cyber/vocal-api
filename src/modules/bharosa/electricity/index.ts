@@ -6,15 +6,29 @@ export {
   parseElectricityState,
   serializeElectricityState,
 } from './flow.js'
-export { parseBillTextFallback, readBillFromImage, readBillFromText, applyBillCorrection, parseBillOcrJson, reconcileReading } from './billOcr.js'
+export {
+  parseBillTextFallback,
+  readBillFromImage,
+  readBillFromText,
+  applyBillCorrection,
+  parseBillOcrJson,
+  reconcileReading,
+  parseCorrectionMessage,
+  parseCorrectionNumber,
+  looksLikeBillPaste,
+} from './billOcr.js'
 export {
   estimateNextBill,
   estimateSentence,
   usageChangeSentence,
+  multiMonthSummary,
   chartAscii,
   mergeHistory,
   mergeHistoryForService,
+  forceMergeSameConnection,
+  compareServiceIdentity,
   normalizeServiceNo,
+  readingServiceIds,
   readingToHistoryPoint,
   forecastEnabled,
   MIN_HISTORY_FOR_ESTIMATE,

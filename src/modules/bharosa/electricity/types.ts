@@ -15,6 +15,8 @@ export interface BillCharge {
 
 export interface BillReading {
   service_no: string | null
+  /** Other account numbers printed on the bill (USC, UKSC, etc.) for same-connection matching */
+  alt_service_nos: string[]
   consumer_name: string | null
   billing_period: string | null
   units: number | null
@@ -29,6 +31,8 @@ export interface BillReading {
   unclear_fields: string[]
   /** True when the image was not an electricity bill */
   not_a_bill: boolean
+  /** Photo appears rotated / sideways */
+  photo_rotated: boolean
   /** Extracted totals that do not reconcile — flag, do not invent */
   reconciliation_warning: string | null
   raw_notes: string | null
@@ -45,14 +49,19 @@ export interface BillMonthPoint {
 export interface BillEstimate {
   low_inr: number
   high_inr: number
+  /** Average units across basis months, when available */
+  avg_units: number | null
   basis_months: number
   labelled: true
+  /** Plain assumption text for the user */
+  method_note: string
 }
 
 export type BillStage =
   | 'await_photo'
   | 'confirm'
   | 'fix_field'
+  | 'confirm_service'
   | 'explained'
 
 export type ConnectionStage =
@@ -101,6 +110,8 @@ export interface BillFlowState {
   history_service_no: string | null
   /** Different service number awaiting user choice (TC-07b) */
   pending_foreign: BillReading | null
+  /** Near-mismatch / SC↔USC — ask before splitting history */
+  pending_service_decision: 'near' | 'different' | null
   fix_field: string | null
 }
 

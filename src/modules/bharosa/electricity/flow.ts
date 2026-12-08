@@ -8,16 +8,27 @@ import {
   chartAscii,
   estimateNextBill,
   estimateSentence,
+  forceMergeSameConnection,
   mergeHistoryForService,
+  multiMonthSummary,
   normalizeServiceNo,
+  readingServiceIds,
   readingToHistoryPoint,
   usageChangeSentence,
 } from './billMath.js'
-import { applyBillCorrection, parseBillTextFallback, readBillFromImage, readBillFromText } from './billOcr.js'
+import {
+  applyBillCorrection,
+  looksLikeBillPaste,
+  parseBillTextFallback,
+  parseCorrectionMessage,
+  readBillFromImage,
+  readBillFromText,
+} from './billOcr.js'
 import {
   BILL_ACTIONS,
   CONNECTION_TYPE_ACTIONS,
   ECOPY,
+  SERVICE_ACTIONS,
 } from './copy.js'
 import { answerChargeQuestion, buildFirstBillReply, userFacingField } from './kbExplain.js'
 import {
@@ -47,7 +58,7 @@ const BILL_START =
   /\b(understand|explain|read|analyse|analyze)\b.{0,40}\b(bill|electricity bill|power bill)\b|\b(bill)\b.{0,20}\b(photo|explain|understand)\b|బిల్లు\s*(అర్థం|వివర|ఫోటో)|बिल\s*(समझ|फ़ोटो|फोटो|व्याख्या)|explain my (electricity )?bill|analyse my bill|analyze my bill/i
 
 const CONNECTION_START =
-  /\bnew\s+(electricity\s+)?connection\b|\bconnection\s+cost\b|\bnew\s+power\s+connection\b|కొత్త\s*(కరెంట్\s*)?కనెక్షన్|नया\s*(बिजली\s*)?कनेक्शन|new connection/i
+  /\bnew\s+(electricity\s+)?connection\b(?!\s*history)|\bconnection\s+cost\b|\bnew\s+power\s+connection\b|కొత్త\s*(కరెంట్\s*)?కనెక్షన్|नया\s*(बिजली\s*)?कनेक्शन/i
 
 const CANCEL = /^\s*(cancel|stop|exit|quit|never\s*mind|వద్దు|रद्द|बस)\s*$/i
 /** Exact short confirmations */
@@ -60,7 +71,14 @@ const FIX = /^\s*(fix|change|update|wrong|incorrect|సరిదిద్దు|
 const HIGH_BILL =
   /\b(why|how come|too\s*(much|high)|so\s*high|bill\s*(is\s*)?(high|more|expensive)|higher|what\s*(am\s*i|i'?m)\s*doing\s*wrong|ఎక్కువ|ఎందుకు|ఎక్కువైంది|ज्यादा|महंगा|क्यों)\b/i
 const FINAL_PRICE = /final\s*price|exact\s*(price|amount|cost)|అంతిమ\s*ధర|अंतिम\s*(कीमत|राशि)/i
-const NEW_CONN_HISTORY = /^\s*(new\s+connection\s+history|fresh\s+history|కొత్త\s*చరిత్ర|नया\s*इतिहास)\s*$/i
+const NEW_CONN_HISTORY =
+  /^\s*(new\s+connection\s+history|fresh\s+history|కొత్త\s*(కనెక్షన్\s*)?చరిత్ర|नया\s*(कनेक्शन\s*)?इतिहास)\s*$/i
+const SAME_CONNECTION =
+  /^\s*(same\s+connection|same\s+history|continue\s+(previous|same|old)|keep\s+(previous|same)|అదే\s*కనెక్షన్|మునుపటి\s*(చరిత్ర|కనెక్షన్)|కొనసాగించు|वही\s*कनेक्शन|पिछला\s*(इतिहास|कनेक्शन)|जारी\s*रखें)\s*$/i
+const COMPARE_ASK =
+  /\b(compare|comparison|chart|trend|months?|history|పోలిక|పోల్చ|तुलना|चार्ट|నెలల|महीने)\b/i
+const ESTIMATE_ASK =
+  /\b(estimat|predict|next\s*bill|forecast|అంచనా|తదుపరి\s*బిల్లు|अनुमान|अगला\s*बिल)\b/i
 const COMPLAINT_ASK =
   /\b(file|raise|register|follow\s*up)\b.{0,30}\b(complaint|grievance)|ఫిర్యాదు\s*(పెట్ట|ఫైల్)|शिकायत\s*(दर्ज|फाइल)/i
 const DEFLECT =
@@ -136,6 +154,7 @@ function emptyBillState(): BillFlowState {
     history: [],
     history_service_no: null,
     pending_foreign: null,
+    pending_service_decision: null,
     fix_field: null,
   }
 }
@@ -192,15 +211,25 @@ function formatReading(reading: BillReading, lang: GuideLang): string {
   row(userFacingField('due_date', lang), reading.due_date)
   if (reading.category) row(lang === 'te' ? 'వర్గం' : lang === 'hi' ? 'श्रेणी' : 'Category', reading.category)
   if (reading.discom && reading.discom !== 'unknown') row('Discom', reading.discom)
-  if (reading.charges.length) {
+
+  const clearCharges = reading.charges.filter((c) => c.clear && c.amount_inr != null)
+  const unclearCharges = reading.charges.filter((c) => !c.clear)
+  if (clearCharges.length) {
     lines.push(lang === 'te' ? 'ఛార్జీలు:' : lang === 'hi' ? 'शुल्क:' : 'Charges:')
-    for (const c of reading.charges) {
-      const amt = c.amount_inr != null ? `Rs ${Math.round(c.amount_inr * 100) / 100}` : '?'
-      const flag = c.clear ? '' : lang === 'te' ? ' (అస్పష్టం)' : lang === 'hi' ? ' (अस्पष्ट)' : ' (unclear)'
-      lines.push(`  – ${c.label}: ${amt}${flag}`)
+    for (const c of clearCharges) {
+      lines.push(`  – ${c.label}: Rs ${Math.round(c.amount_inr! * 100) / 100}`)
     }
   }
-  if (reading.reconciliation_warning) {
+  if (unclearCharges.length || reading.photo_rotated) {
+    const unclearNames = unclearCharges.map((c) => c.label).join(', ') || userFacingField('charges', lang)
+    const clearBits = [
+      reading.units != null ? `${userFacingField('units', lang)} ${reading.units}` : null,
+      reading.total_inr != null ? `${userFacingField('total', lang)} Rs ${Math.round(reading.total_inr)}` : null,
+    ]
+      .filter(Boolean)
+      .join(', ')
+    lines.push(ECOPY.doubtfulRead(lang, clearBits || '—', unclearNames))
+  } else if (reading.reconciliation_warning) {
     lines.push(
       lang === 'te'
         ? 'గమనిక: కొన్ని అంకెలు బిల్లు మొత్తంతో సరిపోలడం లేదు — ధృవీకరించండి. ఊహించి సరిదిద్దను.'
@@ -224,8 +253,10 @@ function buildBillExplanation(state: BillFlowState, lang: GuideLang): {
   const estimate = estimateNextBill(history)
   const first = buildFirstBillReply({ reading, history, lang })
   const parts = [first]
-  if (history.length) {
-    parts.push('', usageChangeSentence(history, lang), chartAscii(history))
+  if (history.length >= 2) {
+    parts.push('', multiMonthSummary(history, lang) || usageChangeSentence(history, lang), chartAscii(history))
+  } else if (history.length === 1) {
+    parts.push('', usageChangeSentence(history, lang))
   }
   parts.push('', estimateSentence(estimate, lang, history))
 
@@ -246,14 +277,30 @@ function confirmBill(state: BillFlowState, lang: GuideLang): ElectricityTurnResu
   const reading = state.reading!
   const point = readingToHistoryPoint(reading)
   if (point) {
-    const merged = mergeHistoryForService(state.history, state.history_service_no, point)
+    const merged = mergeHistoryForService(
+      state.history,
+      state.history_service_no,
+      point,
+      readingServiceIds(reading),
+    )
     if (!merged.ok) {
       state.pending_foreign = reading
+      state.pending_service_decision = merged.reason === 'near_service' ? 'near' : 'different'
+      state.stage = 'confirm_service'
+      const reply =
+        merged.reason === 'near_service'
+          ? ECOPY.nearService(lang, merged.existing, merged.incoming)
+          : ECOPY.differentService(lang, merged.existing, merged.incoming)
       return {
-        reply: ECOPY.differentService(lang, merged.existing, merged.incoming),
+        reply,
         state,
         contacts: billContacts(),
-        ui: { feature: 'bill', stage: 'confirm', reading_summary: reading, actions: BILL_ACTIONS(lang) },
+        ui: {
+          feature: 'bill',
+          stage: 'confirm_service',
+          reading_summary: reading,
+          actions: SERVICE_ACTIONS(lang),
+        },
         problem_id: 'power_bill_explain',
       }
     }
@@ -262,6 +309,7 @@ function confirmBill(state: BillFlowState, lang: GuideLang): ElectricityTurnResu
   }
   state.confirmed = reading
   state.pending_foreign = null
+  state.pending_service_decision = null
   state.stage = 'explained'
   const built = buildBillExplanation(state, lang)
   return {
@@ -269,6 +317,33 @@ function confirmBill(state: BillFlowState, lang: GuideLang): ElectricityTurnResu
     state,
     contacts: billContacts(),
     ui: built.ui,
+    problem_id: 'power_bill_explain',
+  }
+}
+
+function applyCorrectionAndReshow(
+  state: BillFlowState,
+  lang: GuideLang,
+  field: string,
+  value: string,
+): ElectricityTurnResult {
+  const updated = applyBillCorrection(state.reading!, field, value)
+  state.reading = updated
+  state.fix_field = null
+  state.stage = 'confirm'
+  const shown =
+    field === 'units' || field === 'unit'
+      ? String(updated.units ?? value)
+      : field === 'total' || field === 'amount'
+        ? String(updated.total_inr ?? value)
+        : field === 'service'
+          ? String(updated.service_no ?? value)
+          : value
+  return {
+    reply: `${ECOPY.correctedAck(lang, userFacingField(field, lang), shown)}\n\n${formatReading(updated, lang)}\n\n${ECOPY.confirmPrompt(lang)}`,
+    state,
+    contacts: billContacts(),
+    ui: { feature: 'bill', stage: 'confirm', reading_summary: updated, actions: BILL_ACTIONS(lang) },
     problem_id: 'power_bill_explain',
   }
 }
@@ -285,6 +360,7 @@ async function handleBillTurn(args: {
     history: [...args.state.history],
     history_service_no: args.state.history_service_no ?? null,
     pending_foreign: args.state.pending_foreign ?? null,
+    pending_service_decision: args.state.pending_service_decision ?? null,
   }
 
   if (CANCEL.test(text)) {
@@ -309,17 +385,68 @@ async function handleBillTurn(args: {
     }
   }
 
-  // Switch history to the pending foreign service number
-  if (state.pending_foreign && NEW_CONN_HISTORY.test(text)) {
-    state.history = []
-    state.history_service_no = normalizeServiceNo(state.pending_foreign.service_no)
-    state.reading = state.pending_foreign
-    state.pending_foreign = null
-    state.stage = 'confirm'
-    return confirmBill(state, lang)
+  // Service-identity decision (Issue 1)
+  if (state.pending_foreign && (state.stage === 'confirm_service' || state.pending_service_decision)) {
+    if (SAME_CONNECTION.test(text) || /same\s+connection/i.test(text)) {
+      const foreign = state.pending_foreign
+      state.reading = foreign
+      const point = readingToHistoryPoint(foreign)
+      if (point) {
+        const forced = forceMergeSameConnection(state.history, state.history_service_no, point)
+        state.history = forced.history
+        state.history_service_no = forced.service_no
+      }
+      state.pending_foreign = null
+      state.pending_service_decision = null
+      state.confirmed = foreign
+      state.stage = 'explained'
+      const built = buildBillExplanation(state, lang)
+      return {
+        reply: built.reply,
+        state,
+        contacts: billContacts(),
+        ui: built.ui,
+        problem_id: 'power_bill_explain',
+      }
+    }
+    if (NEW_CONN_HISTORY.test(text)) {
+      state.history = []
+      state.history_service_no = normalizeServiceNo(state.pending_foreign.service_no)
+      state.reading = state.pending_foreign
+      state.pending_foreign = null
+      state.pending_service_decision = null
+      state.stage = 'confirm'
+      return confirmBill(state, lang)
+    }
+    const svcFix = parseCorrectionMessage(text)
+    if (svcFix && /service|usc|sc/i.test(svcFix.field)) {
+      state.reading = applyBillCorrection(state.pending_foreign, 'service', svcFix.value)
+      state.pending_foreign = null
+      state.pending_service_decision = null
+      state.stage = 'confirm'
+      return confirmBill(state, lang)
+    }
+    return {
+      reply:
+        state.pending_service_decision === 'near'
+          ? ECOPY.nearService(
+              lang,
+              state.history_service_no || '?',
+              normalizeServiceNo(state.pending_foreign.service_no) || '?',
+            )
+          : ECOPY.differentService(
+              lang,
+              state.history_service_no || '?',
+              normalizeServiceNo(state.pending_foreign.service_no) || '?',
+            ),
+      state,
+      contacts: billContacts(),
+      ui: { feature: 'bill', stage: 'confirm_service', actions: SERVICE_ACTIONS(lang) },
+      problem_id: 'power_bill_explain',
+    }
   }
 
-  // Mid-flow charge question (RT-02)
+  // Mid-flow charge question (RT-02) — works in confirm AND explained (Issue 3)
   const chargeQ = answerChargeQuestion(
     text,
     state.confirmed ?? state.reading,
@@ -334,8 +461,9 @@ async function handleBillTurn(args: {
       ui: {
         feature: 'bill',
         stage: state.stage,
-        reading_summary: state.reading,
+        reading_summary: state.reading ?? state.confirmed,
         actions: state.stage === 'confirm' ? BILL_ACTIONS(lang) : [],
+        usage_chart: state.stage === 'explained' ? state.history : undefined,
       },
       problem_id: 'power_bill_explain',
     }
@@ -343,48 +471,28 @@ async function handleBillTurn(args: {
 
   // Awaiting a corrected field value — patch one field, re-show ALL values (TC-04)
   if (state.stage === 'fix_field' && state.fix_field && state.reading) {
-    const updated = applyBillCorrection(state.reading, state.fix_field, text)
-    state.reading = updated
-    state.fix_field = null
-    state.stage = 'confirm'
-    return {
-      reply: `${formatReading(updated, lang)}\n\n${ECOPY.confirmPrompt(lang)}`,
-      state,
-      contacts: billContacts(),
-      ui: { feature: 'bill', stage: 'confirm', reading_summary: updated, actions: BILL_ACTIONS(lang) },
-      problem_id: 'power_bill_explain',
-    }
+    const intent = parseCorrectionMessage(text)
+    const field = intent?.field || state.fix_field
+    const value = intent?.value || text
+    return applyCorrectionAndReshow(state, lang, field, value)
   }
 
   if (state.stage === 'confirm' && state.reading) {
-    // Natural “units should be 210” without requiring the word Fix
-    const softFix = text.match(
-      /\b(units?|total|amount|period|month|service(?:\s*no)?)\b.{0,20}(?:should\s*be|is|are|=|:)?\s*([A-Za-z0-9./-]{1,40})/i,
-    )
-    if (FIX.test(text) || /fix\s+\w+/i.test(text) || (softFix && !isConfirm(text) && !wantsHighBillExplain(text))) {
-      const m = text.match(/fix\s+(\w+)\s*[:=]?\s*(.+)$/i) || softFix
-      if (m && m[2]) {
-        const field = (m[1] || 'units').toLowerCase()
-        const updated = applyBillCorrection(state.reading, field, m[2]!.trim())
-        state.reading = updated
-        return {
-          reply: `${formatReading(updated, lang)}\n\n${ECOPY.confirmPrompt(lang)}`,
-          state,
-          contacts: billContacts(),
-          ui: { feature: 'bill', stage: 'confirm', reading_summary: updated, actions: BILL_ACTIONS(lang) },
-          problem_id: 'power_bill_explain',
-        }
-      }
-      if (FIX.test(text) || /wrong|incorrect|తప్పు|गलत/i.test(text)) {
+    const intent = parseCorrectionMessage(text)
+    if (intent && !isConfirm(text) && !wantsHighBillExplain(text)) {
+      return applyCorrectionAndReshow(state, lang, intent.field, intent.value)
+    }
+    if (FIX.test(text) || /wrong|incorrect|తప్పు|गलत|something\s+is\s+wrong/i.test(text)) {
+      if (!intent) {
         state.stage = 'fix_field'
         state.fix_field = 'units'
         return {
           reply:
             lang === 'te'
-              ? `ఏది మార్చాలి? ${userFacingField('units', lang)} / ${userFacingField('total', lang)} / ${userFacingField('period', lang)}. తర్వాత విలువ పంపండి.`
+              ? `ఏది మార్చాలి? ${userFacingField('units', lang)} / ${userFacingField('total', lang)} / ${userFacingField('service', lang)} / ${userFacingField('period', lang)}. తర్వాత విలువ పంపండి — ఉదా: “units 310 not 301”.`
               : lang === 'hi'
-                ? `क्या बदलें? ${userFacingField('units', lang)} / ${userFacingField('total', lang)} / ${userFacingField('period', lang)}। फिर मान भेजें।`
-                : `Which should I change — ${userFacingField('units', lang)}, ${userFacingField('total', lang)}, or ${userFacingField('period', lang)}? Then send the value.`,
+                ? `क्या बदलें? ${userFacingField('units', lang)} / ${userFacingField('total', lang)} / ${userFacingField('service', lang)} / ${userFacingField('period', lang)}। फिर मान भेजें — जैसे “units 310 not 301”。`
+                : `Which should I change — ${userFacingField('units', lang)}, ${userFacingField('total', lang)}, ${userFacingField('service', lang)}, or ${userFacingField('period', lang)}? Then send the value — e.g. “units 310 not 301”.`,
           state,
           contacts: billContacts(),
           ui: { feature: 'bill', stage: 'fix_field', actions: [] },
@@ -402,22 +510,66 @@ async function handleBillTurn(args: {
     }
   }
 
-  // After explanation: “why so high?” without needing a new bill
-  if (state.stage === 'explained' && state.confirmed && wantsHighBillExplain(text)) {
-    return {
-      reply: explainWhyHigh(state.confirmed, lang),
-      state,
-      contacts: billContacts(),
-      ui: { feature: 'bill', stage: 'explained', reading_summary: state.confirmed, usage_chart: state.history },
-      problem_id: 'power_bill_explain',
+  // After explanation: answer from stored bill — never demand a photo (Issue 3)
+  if (state.stage === 'explained' && state.confirmed) {
+    if (wantsHighBillExplain(text)) {
+      return {
+        reply: explainWhyHigh(state.confirmed, lang),
+        state,
+        contacts: billContacts(),
+        ui: { feature: 'bill', stage: 'explained', reading_summary: state.confirmed, usage_chart: state.history },
+        problem_id: 'power_bill_explain',
+      }
+    }
+    if (COMPARE_ASK.test(text) && !image) {
+      const summary = multiMonthSummary(state.history, lang) || usageChangeSentence(state.history, lang)
+      return {
+        reply: `${summary}\n${chartAscii(state.history)}`.trim(),
+        state,
+        contacts: billContacts(),
+        ui: { feature: 'bill', stage: 'explained', usage_chart: state.history, reading_summary: state.confirmed },
+        problem_id: 'power_bill_explain',
+      }
+    }
+    if (ESTIMATE_ASK.test(text) && !image) {
+      const estimate = estimateNextBill(state.history)
+      return {
+        reply: estimateSentence(estimate, lang, state.history),
+        state,
+        contacts: billContacts(),
+        ui: {
+          feature: 'bill',
+          stage: 'explained',
+          estimate,
+          usage_chart: state.history,
+          reading_summary: state.confirmed,
+        },
+        problem_id: 'power_bill_explain',
+      }
+    }
+    if (image || looksLikeBillPaste(text) || (!!parseBillTextFallback(text) && text.length > 80)) {
+      state.stage = 'await_photo'
+    } else {
+      const explainedFix = parseCorrectionMessage(text)
+      if (explainedFix) {
+        state.reading = state.confirmed
+        state.confirmed = null
+        state.stage = 'confirm'
+        return applyCorrectionAndReshow(state, lang, explainedFix.field, explainedFix.value)
+      }
+    }
+    if (state.stage === 'explained' && text.trim() && !image && !looksLikeBillPaste(text) && !parseBillTextFallback(text)) {
+      return {
+        reply: ECOPY.followUpHelp(lang),
+        state,
+        contacts: billContacts(),
+        ui: { feature: 'bill', stage: 'explained', reading_summary: state.confirmed, usage_chart: state.history },
+        problem_id: 'power_bill_explain',
+      }
     }
   }
 
-  if (state.stage === 'explained' && (image || parseBillTextFallback(text))) {
-    state.stage = 'await_photo'
-  }
-
-  if (state.stage === 'await_photo' || state.stage === 'explained' || !state.reading) {
+  if (state.stage === 'await_photo' || (state.stage === 'explained' && (image || looksLikeBillPaste(text))) || !state.reading) {
     let reading: BillReading | null = null
     if (image) {
       const ocr = await readBillFromImage(image)
@@ -845,6 +997,10 @@ export function parseElectricityState(raw: unknown): ElectricityState | null {
       history: Array.isArray(row.history) ? (row.history as BillFlowState['history']) : [],
       history_service_no: typeof row.history_service_no === 'string' ? row.history_service_no : null,
       pending_foreign: (row.pending_foreign as BillReading) || null,
+      pending_service_decision:
+        row.pending_service_decision === 'near' || row.pending_service_decision === 'different'
+          ? row.pending_service_decision
+          : null,
       fix_field: typeof row.fix_field === 'string' ? row.fix_field : null,
     }
   }

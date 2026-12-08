@@ -34,10 +34,38 @@ export const ECOPY = {
 
   differentService: (lang: L, existing: string, incoming: string) =>
     lang === 'te'
-      ? `ఈ బిల్లు సర్వీస్ నం ${incoming} — మునుపటి చరిత్ర ${existing} కి చెందినది. వేరు కనెక్షన్ల బిల్లులు కలపను. ఈ కొత్త కనెక్షన్‌తో కొత్త చరిత్ర మొదలుపెట్టాలా? *New connection history* అని చెప్పండి, లేదా మునుపటిదే కొనసాగించాలంటే సరియైన బిల్లు పంపండి.`
+      ? `ఈ బిల్లు మీద సర్వీస్ నం ${incoming} చదివాను — మీ చరిత్ర ${existing} కి ఉంది. ఇది అదే కనెక్షన్ అయితే “Same connection” / “అదే కనెక్షన్” అని చెప్పండి. నిజంగా వేరు కనెక్షన్ అయితే “New connection history” అనండి. లేదా సరైన సర్వీస్ నంబర్ టైప్ చేయండి.`
       : lang === 'hi'
-        ? `यह बिल सर्विस नं ${incoming} का है — पिछला इतिहास ${existing} का है। अलग कनेक्शन मिलाऊँगी नहीं। नए कनेक्शन से इतिहास शुरू करें तो *New connection history* लिखें, या सही बिल भेजें।`
-        : `This bill is for service ${incoming}, but your history is for ${existing}. I will not merge bills across different service numbers. Reply *New connection history* to start fresh for this connection, or send a bill for the same service.`,
+        ? `इस बिल पर सर्विस नं ${incoming} पढ़ा — आपका इतिहास ${existing} का है। वही कनेक्शन हो तो “Same connection” / “वही कनेक्शन” लिखें। सच में अलग हो तो “New connection history” लिखें। या सही सर्विस नंबर टाइप करें।`
+        : `I read service ${incoming} on this bill, but your history is for ${existing}. If it is the same connection, reply “Same connection”. If it is truly a different connection, reply “New connection history”. Or type the correct service number from the bill.`,
+
+  nearService: (lang: L, existing: string, incoming: string) =>
+    lang === 'te'
+      ? `సర్వీస్ నంబర్ కాస్త తేడాగా ఉంది — చరిత్ర ${existing}, ఈ బిల్లు ${incoming}. ఒక అంకె తేడా కావచ్చు. అదే కనెక్షన్ అయితే “Same connection” అనండి; వేరైతే “New connection history”; లేదా బిల్లు మీదున్న సరైన నంబర్ టైప్ చేయండి.`
+      : lang === 'hi'
+        ? `सर्विस नंबर थोड़ा अलग है — इतिहास ${existing}, इस बिल पर ${incoming}. एक अंक की गलती हो सकती है। वही कनेक्शन हो तो “Same connection”; अलग हो तो “New connection history”; या बिल वाला सही नंबर टाइप करें।`
+        : `The service number is slightly different — history ${existing}, this bill ${incoming}. It may be a one-digit misread. Reply “Same connection” if it is the same account, “New connection history” if different, or type the correct number from the bill.`,
+
+  correctedAck: (lang: L, field: string, value: string) =>
+    lang === 'te'
+      ? `సరిచేశాను — ${field}: ${value}. మిగతా వివరాలు అలాగే ఉన్నాయి.`
+      : lang === 'hi'
+        ? `सुधार दिया — ${field}: ${value}. बाकी विवरण वैसे ही हैं।`
+        : `Updated — ${field}: ${value}. Everything else is unchanged.`,
+
+  followUpHelp: (lang: L) =>
+    lang === 'te'
+      ? 'మీ బిల్లు ఇంకా నా దగ్గర ఉంది. “ఫిక్స్డ్ ఛార్జీ ఏంటి?”, “ఎందుకు ఎక్కువ?”, “పోలిక”, “తదుపరి బిల్లు అంచనా” అడగండి — లేదా మరో నెల బిల్లు పంపండి.'
+      : lang === 'hi'
+        ? 'आपका बिल अभी मेरे पास है। “फिक्स्ड चार्ज क्या है?”, “क्यों ज़्यादा?”, “तुलना”, “अगले बिल का अनुमान” पूछें — या अगला महीना बिल भेजें।'
+        : 'I still have your bill. Ask “What is fixed charge?”, “Why is it high?”, “Compare months”, or “Estimate next bill” — or send another month’s bill photo.',
+
+  doubtfulRead: (lang: L, clearBits: string, unclearBits: string) =>
+    lang === 'te'
+      ? `ఈ ఫోటో స్పష్టం కాదు / పక్కకి తిరిగి ఉండవచ్చు. స్పష్టంగా చదివింది: ${clearBits}. కానీ ఇవి స్పష్టం కావు — తప్పు నంబర్లు చెప్పను: ${unclearBits}. బిల్లు నిటారుగా మళ్లీ ఫోటో పంపండి, లేదా ఆ విలువలు టైప్ చేయండి.`
+      : lang === 'hi'
+        ? `फोटो साफ़ नहीं / टेढ़ी हो सकती है। साफ़ पढ़ा: ${clearBits}. ये स्पष्ट नहीं — गलत अंक नहीं दूँगी: ${unclearBits}. बिल सीधा करके फिर भेजें, या वे मान टाइप करें।`
+        : `This photo may be sideways or unclear. I read clearly: ${clearBits}. I will not invent these unclear lines: ${unclearBits}. Please send an upright photo, or type those values.`,
 
   confirmPrompt: (lang: L) =>
     lang === 'te'
@@ -129,6 +157,17 @@ export const BILL_ACTIONS = (lang: L) => [
   {
     id: 'why_high',
     label: lang === 'te' ? 'బిల్లు ఎందుకు ఎక్కువ?' : lang === 'hi' ? 'बिल क्यों ज़्यादा?' : 'Why is the bill high?',
+  },
+]
+
+export const SERVICE_ACTIONS = (lang: L) => [
+  {
+    id: 'same_connection',
+    label: lang === 'te' ? 'అదే కనెక్షన్' : lang === 'hi' ? 'वही कनेक्शन' : 'Same connection',
+  },
+  {
+    id: 'new_connection_history',
+    label: lang === 'te' ? 'కొత్త చరిత్ర' : lang === 'hi' ? 'नया इतिहास' : 'New connection history',
   },
 ]
 

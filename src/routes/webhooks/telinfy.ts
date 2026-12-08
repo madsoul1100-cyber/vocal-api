@@ -1,7 +1,12 @@
 import crypto from 'node:crypto'
 import express, { Router, type Request } from 'express'
 import { handleWhatsAppInbound } from '@/modules/bharosa/whatsapp/guideBridge.js'
-import { parseTelinfyFailures, parseTelinfyInbound } from '@/modules/bharosa/whatsapp/telinfy.js'
+import {
+  describeShape,
+  parseTelinfyConsoleInbound,
+  parseTelinfyFailures,
+  parseTelinfyInbound,
+} from '@/modules/bharosa/whatsapp/telinfy.js'
 
 /**
  * Telinfy WhatsApp webhook, mounted at /webhooks/telinfy.
@@ -65,11 +70,21 @@ router.post('/whatsapp', (req, res) => {
     return
   }
 
-  for (const f of parseTelinfyFailures(req.body)) {
+  const failures = parseTelinfyFailures(req.body)
+  for (const f of failures) {
     console.warn(`[telinfy] delivery failed to ***${f.recipient.slice(-4)} code=${f.code} ${f.title}`)
   }
 
-  for (const msg of parseTelinfyInbound(req.body)) {
+  // Meta Cloud format (partner webhook) first, then the Telinfy inbox webhook format.
+  let inbound = parseTelinfyInbound(req.body)
+  if (!inbound.length) inbound = parseTelinfyConsoleInbound(req.body)
+
+  if (process.env.TELINFY_LOG_PAYLOAD_SHAPE === '1' || (!inbound.length && !failures.length)) {
+    // Structure only (values replaced by types) — no message text or phone numbers.
+    console.log(`[telinfy] payload shape (${inbound.length} inbound): ${JSON.stringify(describeShape(req.body))}`)
+  }
+
+  for (const msg of inbound) {
     enqueue(msg.from, () => handleWhatsAppInbound({ orgId, msg }))
   }
 })

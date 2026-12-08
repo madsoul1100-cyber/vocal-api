@@ -13,11 +13,33 @@ const OPENROUTER_VISION_MODEL = process.env.OPENROUTER_VISION_MODEL ?? OPENROUTE
 
 const KNOWN = allKnownLabels().join(', ')
 
+/** Charge KB ids that are real line items (not totals / structural noise). */
+const RECONCILE_CHARGE_IDS = new Set([
+  'kb-energy-charges',
+  'kb-fixed-charges',
+  'kb-customer-charges',
+  'kb-electricity-duty',
+  'kb-ed-interest',
+  'kb-fsa-fca',
+  'kb-surcharge',
+  'kb-dps',
+  'kb-arrears',
+  'kb-acd-due',
+  'kb-acd-surcharges',
+  'kb-int-on-acd',
+  'kb-int-on-sd',
+  'kb-true-up',
+  'kb-addl-charges',
+  'kb-loss-gain',
+])
+
 const SYSTEM = `You extract fields from a Telangana (India) TGSPDCL/TGNPDCL electricity bill photo or text.
 Return ONLY valid JSON:
 {
   "is_electricity_bill": boolean,
   "service_no": string|null,
+  "usc_no": string|null,
+  "all_service_numbers": string[],
   "consumer_name": string|null,
   "billing_period": string|null,
   "units": number|null,
@@ -28,20 +50,27 @@ Return ONLY valid JSON:
   "discom": "TGSPDCL"|"TGNPDCL"|"unknown"|null,
   "charges": [{"label": string, "amount_inr": number|null, "clear": boolean}],
   "unclear_fields": string[],
+  "photo_rotated": boolean,
   "notes": string|null
 }
 Rules:
-- If blurry/rotated/unreadable, put fields in unclear_fields and set values null. NEVER guess.
+- If blurry/rotated/unreadable, put fields in unclear_fields, set values null, set clear:false on those charges. NEVER guess.
+- photo_rotated=true when the bill is sideways or upside-down.
+- service_no: prefer SC NO / SERVICE CONNECTION NO / CONSUMER NO (typically ~10 digits). Do NOT prefer USC when SC is readable.
+- usc_no: USC / UKSC / Unique Service number when printed (often 9 digits).
+- all_service_numbers: every SC/USC/UKSC-looking number printed, exactly as digits.
 - Prefer exact printed labels from this list when possible: ${KNOWN}
-- Never invent ACD/BCD/RCD — copy the printed letters carefully. Prefer ACD when unsure between lookalikes only if the printed word clearly starts with A.
+- Never invent ACD/BCD/RCD — copy the printed letters carefully.
 - ELECTRICITY DUTY and ED INTEREST / EDINT are different lines.
 - total_inr = BILL AMOUNT or NET BILL AMOUNT / TOTAL DUE as printed (prefer BILL AMOUNT if both).
+- For charge lines you cannot read clearly: amount_inr null and clear false — do not invent plausible amounts.
 - category like "1 Domestic" or "2B". contracted_load_kw from CONTRACTED LOAD.
 - amounts are INR without commas.`
 
 function emptyReading(partial?: Partial<BillReading>): BillReading {
   return {
     service_no: null,
+    alt_service_nos: [],
     consumer_name: null,
     billing_period: null,
     units: null,
@@ -53,6 +82,7 @@ function emptyReading(partial?: Partial<BillReading>): BillReading {
     charges: [],
     unclear_fields: [],
     not_a_bill: false,
+    photo_rotated: false,
     reconciliation_warning: null,
     raw_notes: null,
     ...partial,
@@ -66,6 +96,16 @@ function asNum(v: unknown): number | null {
     return Number.isFinite(n) ? n : null
   }
   return null
+}
+
+/** Parse a correction value without gluing "310 not 301" into 310301. */
+export function parseCorrectionNumber(value: string): number | null {
+  const t = value.trim()
+  if (!t) return null
+  const notPat = t.match(/(-?[\d,]+(?:\.\d+)?)\s*,?\s*(?:not|కాదు|नहीं)\b/i)
+  if (notPat) return asNum(notPat[1])
+  const first = t.match(/-?[\d,]+(?:\.\d+)?/)
+  return first ? asNum(first[0]) : null
 }
 
 function asStr(v: unknown): string | null {
@@ -84,32 +124,70 @@ function parseCharges(raw: unknown): BillCharge[] {
     if (!labelRaw) continue
     const label = canonicalizeLabel(labelRaw)
     const rec = matchKbRecord(label)
+    const amount = asNum(r.amount_inr)
+    const clear = r.clear !== false && amount != null
     out.push({
       label: (rec?.match_labels[0] ?? label).slice(0, 80),
-      amount_inr: asNum(r.amount_inr),
-      clear: r.clear !== false && asNum(r.amount_inr) != null,
+      amount_inr: clear ? amount : amount != null && r.clear === false ? null : amount,
+      clear,
       code: rec?.id,
     })
   }
   return out.slice(0, 24)
 }
 
-/** Flag when charge sum is far from bill amount (TC-08). Do not invent corrections. */
+function collectAltNos(parsed: Record<string, unknown>, primary: string | null): string[] {
+  const alts: string[] = []
+  const usc = asStr(parsed.usc_no)
+  if (usc) alts.push(usc)
+  if (Array.isArray(parsed.all_service_numbers)) {
+    for (const x of parsed.all_service_numbers) {
+      const s = asStr(x)
+      if (s) alts.push(s)
+    }
+  }
+  return [...new Set(alts.filter((x) => x !== primary))]
+}
+
+/** Flag only genuine arithmetic disagreement (Issue 5). */
 export function reconcileReading(reading: BillReading): BillReading {
   const next = { ...reading, charges: [...reading.charges], unclear_fields: [...reading.unclear_fields] }
-  const positive = next.charges.filter(
-    (c) => c.amount_inr != null && !matchKbRecord(c.label)?.id?.startsWith('kb-totals') && !/subsidy|gruha/i.test(c.label),
+  const known = next.charges.filter((c) => {
+    if (!c.clear || c.amount_inr == null || c.amount_inr === 0) return false
+    const id = matchKbRecord(c.label)?.id
+    if (!id) return false
+    if (id === 'kb-totals' || id === 'kb-advance-payment' || id === 'kb-subsidy' || id === 'kb-gruha-jyothi') return false
+    return RECONCILE_CHARGE_IDS.has(id) || id.startsWith('kb-')
+  })
+  const energy = known.find((c) => matchKbRecord(c.label)?.id === 'kb-energy-charges')
+  const credits = next.charges.filter(
+    (c) => c.clear && c.amount_inr != null && /subsidy|gruha/i.test(c.label),
   )
-  const credits = next.charges.filter((c) => /subsidy|gruha/i.test(c.label) && c.amount_inr != null)
-  const sum =
-    positive.reduce((s, c) => s + Math.abs(c.amount_inr!), 0) -
-    credits.reduce((s, c) => s + Math.abs(c.amount_inr!), 0)
-  if (next.total_inr != null && positive.length >= 2) {
+  const positiveSum = known
+    .filter((c) => !/subsidy|gruha/i.test(c.label))
+    .reduce((s, c) => s + Math.abs(c.amount_inr!), 0)
+  const creditSum = credits.reduce((s, c) => s + Math.abs(c.amount_inr!), 0)
+  const sum = positiveSum - creditSum
+
+  next.reconciliation_warning = null
+
+  if (next.total_inr != null && energy?.amount_inr != null && energy.amount_inr > next.total_inr * 1.01) {
+    // Energy alone above payable — almost always a misread; suppress presenting it as fact
+    next.reconciliation_warning = `energy_${Math.round(energy.amount_inr)}_gt_total_${Math.round(next.total_inr)}`
+    const idx = next.charges.findIndex((c) => matchKbRecord(c.label)?.id === 'kb-energy-charges')
+    if (idx >= 0) {
+      next.charges[idx] = { ...next.charges[idx]!, clear: false, amount_inr: null }
+    }
+    if (!next.unclear_fields.includes('energy')) next.unclear_fields.push('energy')
+    return next
+  }
+
+  if (next.total_inr != null && known.length >= 2) {
     const diff = Math.abs(sum - next.total_inr)
-    // Allow LOSS/GAIN / rounding; flag large gaps
-    if (diff > Math.max(5, next.total_inr * 0.15)) {
+    // Tight gate: only large absolute AND relative gaps (Issue 5 false positives)
+    if (diff > Math.max(80, next.total_inr * 0.2)) {
       next.reconciliation_warning = `charge_sum_${Math.round(sum)}_vs_total_${Math.round(next.total_inr)}`
-      if (!next.unclear_fields.includes('total')) next.unclear_fields.push('total')
+      if (!next.unclear_fields.includes('charges')) next.unclear_fields.push('charges')
     }
   }
   return next
@@ -126,9 +204,16 @@ export function parseBillOcrJson(parsed: Record<string, unknown>): BillReading {
   const discom =
     discomRaw === 'TGSPDCL' || discomRaw === 'TGNPDCL' || discomRaw === 'unknown' ? discomRaw : null
 
+  const serviceNo = asStr(parsed.service_no)
+  const notes = asStr(parsed.notes)
+  const rotated =
+    parsed.photo_rotated === true ||
+    /\b(rotat|sideways|upside|tilted|skew)/i.test(notes || '')
+
   let reading = emptyReading({
     not_a_bill: !isBill,
-    service_no: asStr(parsed.service_no),
+    service_no: serviceNo,
+    alt_service_nos: collectAltNos(parsed, serviceNo),
     consumer_name: asStr(parsed.consumer_name),
     billing_period: asStr(parsed.billing_period),
     units: asNum(parsed.units),
@@ -139,7 +224,8 @@ export function parseBillOcrJson(parsed: Record<string, unknown>): BillReading {
     discom,
     charges: parseCharges(parsed.charges),
     unclear_fields: unclear,
-    raw_notes: asStr(parsed.notes),
+    photo_rotated: rotated,
+    raw_notes: notes,
   })
 
   for (const key of ['units', 'total'] as const) {
@@ -160,23 +246,36 @@ export function parseBillTextFallback(text: string): BillReading | null {
   if (!t) return null
   const looksBill =
     /bill|units?|kwh|uksc|usc|sc\s*no|total|tgspdcl|tgnpdcl|energy\s*charg|బిల్లు|యూనిట్|बिल|यूनिट/i.test(t) ||
-    /\d+\s*(units?|kwh)/i.test(t)
+    /\d+\s*(?:units?|kwh)/i.test(t)
   if (!looksBill && !/\bunits?\s*[:=]?\s*\d+/i.test(t)) return null
+
+  // Correction-only sentences are not new bills
+  if (parseCorrectionMessage(t) && !/\b(energy\s*charg|fixed\s*charg|total\s*[:=]|bill\s*amount)/i.test(t)) {
+    return null
+  }
 
   const units =
     asNum(t.match(/\bunits?\s*[:=]?\s*([\d,.]+)/i)?.[1]) ??
     asNum(t.match(/([\d,.]+)\s*(?:units?|kwh)\b/i)?.[1])
   const total =
-    asNum(t.match(/\b(?:total|bill\s*amount|net\s*bill|payable)\s*[:=]?\s*(?:rs\.?|₹)?\s*([\d,.]+)/i)?.[1]) ??
+    asNum(t.match(/\b(?:bill\s*amount|net\s*bill\s*amount|amount\s*payable|total\s*due|total\s*amount\s*due)\s*[:=]?\s*(?:rs\.?|₹)?\s*([\d,.]+)/i)?.[1]) ??
+    asNum(t.match(/\b(?:total|payable)\s*[:=]?\s*(?:rs\.?|₹)?\s*([\d,.]+)/i)?.[1]) ??
     asNum(t.match(/(?:rs\.?|₹)\s*([\d,.]+)\s*(?:total|payable)?/i)?.[1])
+  // Prefer BILL AMOUNT over NET 0 when both printed
+  const billAmount = asNum(t.match(/\bbill\s*amount\s*[:=]?\s*(?:rs\.?|₹)?\s*([\d,.]+)/i)?.[1])
+  const totalFinal = billAmount != null && billAmount > 0 ? billAmount : total
   const period =
     asStr(t.match(/\b(?:period|month|billing)\s*[:=]?\s*([A-Za-z]{3,9}\s*\d{2,4}|\d{1,2}[\/\-]\d{4})/i)?.[1]) ??
     asStr(t.match(/\b((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{4})\b/i)?.[1])
   const service =
-    asStr(t.match(/\b(?:ukscno|uksc|usc\s*no\.?|sc\s*no|service\s*(?:no|number))\s*[:=]?\s*([A-Za-z0-9\-\/]+)/i)?.[1])
+    asStr(t.match(/\b(?:sc\s*no|service\s*(?:no|number|connection))\s*[:=]?\s*([A-Za-z0-9\-\/]+)/i)?.[1])
+  const usc =
+    asStr(t.match(/\b(?:ukscno|uksc|usc\s*no\.?|usc)\s*[:=]?\s*([A-Za-z0-9\-\/]+)/i)?.[1])
   const category = asStr(t.match(/\b(?:cat(?:egory)?)\s*[:=]?\s*([^\n,;]{2,40})/i)?.[1])
   const load = asNum(t.match(/\b(?:contracted\s*load|load)\s*[:=]?\s*([\d,.]+)\s*k?w?/i)?.[1])
-  const due = asStr(t.match(/\b(?:due|due\s*date|గడువు)\s*[:=]?\s*([0-9]{1,2}[\/\-][0-9]{1,2}[\/\-][0-9]{2,4}|\d{1,2}\s*\w+)/i)?.[1])
+  const due = asStr(
+    t.match(/\b(?:due\s*date|గడువు)\s*[:=]?\s*([0-9]{1,2}[\/\-][0-9]{1,2}[\/\-][0-9]{2,4}|\d{1,2}\s*\w+)/i)?.[1],
+  )
 
   const charges: BillCharge[] = []
   const chargeRe =
@@ -194,18 +293,19 @@ export function parseBillTextFallback(text: string): BillReading | null {
     })
   }
 
-  if (units == null && total == null && !charges.length) return null
+  if (units == null && totalFinal == null && !charges.length) return null
 
   const unclear: string[] = []
   if (units == null) unclear.push('units')
-  if (total == null) unclear.push('total')
+  if (totalFinal == null) unclear.push('total')
 
   return reconcileReading(
     emptyReading({
-      service_no: service,
+      service_no: service ?? usc,
+      alt_service_nos: [service, usc].filter((x): x is string => !!x && x !== (service ?? usc)),
       billing_period: period,
       units,
-      total_inr: total,
+      total_inr: totalFinal,
       due_date: due,
       category,
       contracted_load_kw: load,
@@ -215,6 +315,65 @@ export function parseBillTextFallback(text: string): BillReading | null {
       raw_notes: 'parsed_from_text',
     }),
   )
+}
+
+export type CorrectionIntent = { field: string; value: string }
+
+/** Robust correction parser — Issue 2. Never treats a multi-line bill paste as a correction. */
+export function parseCorrectionMessage(text: string): CorrectionIntent | null {
+  const t = text.trim()
+  if (!t) return null
+  // Full bill pastes / OCR dumps are not corrections
+  if (t.length > 120 || (t.match(/\n/g) || []).length >= 2) return null
+  if (looksLikeBillPaste(t)) return null
+
+  const fixCmd = t.match(/^\s*fix\s+([a-z_ ]+?)\s*[:=]?\s*(.+)$/i)
+  if (fixCmd) {
+    return { field: normalizeCorrectionField(fixCmd[1]!), value: fixCmd[2]!.trim() }
+  }
+
+  // "service number is 111120611 not 111170611" / "service number 111120611, not …"
+  const svc = t.match(
+    /^\s*(?:service\s*(?:no\.?|number|num)?|usc(?:\s*no\.?)?|sc(?:\s*no\.?)?|uksc(?:\s*no\.?)?)\s*(?:should\s*be|is|are|=|:)?\s*([A-Za-z0-9]{6,})(?:\s*,?\s*(?:not|కాదు|नहीं)\s*[A-Za-z0-9]+)?\s*$/i,
+  )
+  if (svc) {
+    return { field: 'service', value: svc[1]!.replace(/\s+/g, '') }
+  }
+
+  // "units 310 not 301" / "units should be 310" / "total is 16325"
+  const fieldVal = t.match(
+    /^\s*(units?|unit|total|amount|period|month|due(?:\s*date)?)\s*(?:should\s*be|is|are|=|:)?\s*(.+)$/i,
+  )
+  if (fieldVal) {
+    return { field: normalizeCorrectionField(fieldVal[1]!), value: fieldVal[2]!.trim() }
+  }
+
+  return null
+}
+
+function normalizeCorrectionField(raw: string): string {
+  const k = raw.toLowerCase().replace(/\s+/g, '_')
+  if (/^units?$|^unit$/.test(k)) return 'units'
+  if (/total|amount/.test(k)) return 'total'
+  if (/period|month/.test(k)) return 'period'
+  if (/due/.test(k)) return 'due'
+  if (/service|usc|sc|uksc/.test(k)) return 'service'
+  return k
+}
+
+/** True when the text looks like a pasted multi-line bill, not a question/correction. */
+export function looksLikeBillPaste(text: string): boolean {
+  const t = text.trim()
+  if (t.length < 40) return false
+  if ((t.match(/\n/g) || []).length >= 2 && /\bunits?\b/i.test(t)) return true
+  const hits = [
+    /energy\s*charg/i.test(t),
+    /fixed\s*charg/i.test(t),
+    /bill\s*amount|total\s*(due|amount)?/i.test(t),
+    /\bunits?\b/i.test(t),
+    /tgspdcl|tgnpdcl|electricity\s*bill/i.test(t),
+  ].filter(Boolean).length
+  return hits >= 2
 }
 
 async function callVisionOrText(
@@ -276,7 +435,7 @@ export async function readBillFromImage(args: {
     [
       {
         type: 'text',
-        text: 'Extract the electricity bill fields. If the photo looks rotated or blurry, mark unclear fields null — never guess.',
+        text: 'Extract the electricity bill fields. Prefer SC NO for service_no; also return usc_no and all_service_numbers. If rotated/blurry, set photo_rotated and mark unclear charges clear:false with null amounts — never guess.',
       },
       { type: 'image_url', image_url: { url: dataUrl } },
     ],
@@ -294,15 +453,16 @@ export async function readBillFromText(
   return callVisionOrText(`Bill text / typed values:\n\n${text.slice(0, 4000)}`, false)
 }
 
-/** Patch one field; keep every other confirmed value (TC-04). */
+/** Patch one field; keep every other confirmed value (TC-04 / Issue 2). */
 export function applyBillCorrection(reading: BillReading, field: string, value: string): BillReading {
   const next: BillReading = {
     ...reading,
     charges: reading.charges.map((c) => ({ ...c })),
     unclear_fields: [...reading.unclear_fields],
+    alt_service_nos: [...(reading.alt_service_nos || [])],
   }
   const key = field.toLowerCase().replace(/\s+/g, '_')
-  const num = asNum(value)
+  const num = parseCorrectionNumber(value)
   if (key === 'units' || key === 'unit') {
     next.units = num
     next.unclear_fields = next.unclear_fields.filter((f) => f !== 'units')
@@ -310,20 +470,32 @@ export function applyBillCorrection(reading: BillReading, field: string, value: 
     next.total_inr = num
     next.unclear_fields = next.unclear_fields.filter((f) => f !== 'total' && f !== 'total_inr')
   } else if (key === 'period' || key === 'billing_period' || key === 'month') {
-    next.billing_period = value.trim().slice(0, 40) || null
+    // Strip trailing "not …" if present
+    next.billing_period = value.replace(/\s*,?\s*(?:not|కాదు|नहीं)\s+.+$/i, '').trim().slice(0, 40) || null
     next.unclear_fields = next.unclear_fields.filter((f) => f !== 'billing_period' && f !== 'period')
-  } else if (key === 'service' || key === 'service_no' || key === 'ukscno' || key === 'usc') {
-    next.service_no = value.trim().slice(0, 40) || null
+  } else if (key === 'service' || key === 'service_no' || key === 'ukscno' || key === 'usc' || key === 'sc') {
+    const prefer = value.match(/([A-Za-z0-9]{6,})/)?.[1] || value.replace(/\s*,?\s*(?:not|కాదు|नहीं)\s+.+$/i, '').trim()
+    const cleaned = prefer.replace(/\s+/g, '')
+    if (next.service_no && next.service_no !== cleaned) {
+      next.alt_service_nos = [...new Set([...(next.alt_service_nos || []), next.service_no])]
+    }
+    next.service_no = cleaned.slice(0, 40) || null
+    next.unclear_fields = next.unclear_fields.filter((f) => f !== 'service' && f !== 'service_no')
   } else if (key === 'due' || key === 'due_date') {
-    next.due_date = value.trim().slice(0, 40) || null
+    next.due_date = value.replace(/\s*,?\s*(?:not|కాదు|नहीं)\s+.+$/i, '').trim().slice(0, 40) || null
   } else {
     const parts = value.split(/[=:]/)
     if (parts.length >= 2) {
       const label = canonicalizeLabel(parts[0]!.trim())
-      const amount = asNum(parts.slice(1).join(':'))
+      const amount = parseCorrectionNumber(parts.slice(1).join(':'))
       const idx = next.charges.findIndex((c) => canonicalizeLabel(c.label) === label)
       if (idx >= 0) next.charges[idx] = { ...next.charges[idx]!, amount_inr: amount, clear: amount != null }
-      else next.charges.push({ label: matchKbRecord(label)?.match_labels[0] ?? label, amount_inr: amount, clear: amount != null })
+      else
+        next.charges.push({
+          label: matchKbRecord(label)?.match_labels[0] ?? label,
+          amount_inr: amount,
+          clear: amount != null,
+        })
     }
   }
   next.reconciliation_warning = null
