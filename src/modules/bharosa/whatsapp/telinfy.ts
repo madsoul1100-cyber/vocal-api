@@ -311,14 +311,73 @@ function isIncoming(m: Obj): boolean {
   if (s === 'incoming' || s === 'inbound' || s === 'received') return true
   if (s) return false
   // No direction field: fall back to the sender type, and only accept a contact/customer.
+  // ('user' is deliberately NOT accepted: in inbox tools it usually means an agent.)
   const st = firstStr(m.sender_type, m.senderType, asObj(m.sender).type).toLowerCase()
-  return st === 'contact' || st === 'customer' || st === 'user'
+  return st === 'contact' || st === 'customer'
+}
+
+const CUSTOMER_SENDERS = new Set(['contact', 'customer', 'incoming', 'inbound', 'client', 'visitor', 'end_user', 'enduser'])
+
+/** Mask digits so a phone number never reaches the logs. */
+function maskDigits(v: string): string {
+  return v.replace(/\d/g, '#').slice(0, 40)
+}
+
+/**
+ * Telinfy inbox format (seen in production):
+ *   { event: "message.created", timestamp,
+ *     data: { conversationId,
+ *             message: { id, content, timestamp, sender, type, senderName, senderAvatar },
+ *             conversation: { id, name, channel, phoneNumber } } }
+ * `sender` is a string. We accept the message only when `sender` names the customer, or equals
+ * the conversation's phone number. Anything else (agent, bot, our own API replies) is ignored.
+ */
+function parseInboxEvent(root: Obj): InboundWhatsApp[] | null {
+  const data = asObj(root.data)
+  const m = asObj(data.message)
+  if (!Object.keys(m).length) return null // not this format
+  const conv = asObj(data.conversation)
+
+  const from = firstStr(conv.phoneNumber, conv.phone_number, conv.phone).replace(/\D/g, '')
+  const messageId = firstStr(m.id)
+  const sender = firstStr(m.sender)
+  const senderDigits = sender.replace(/\D/g, '')
+  const fromCustomer =
+    CUSTOMER_SENDERS.has(sender.toLowerCase()) ||
+    (senderDigits.length >= 8 && from.length >= 8 && (senderDigits.endsWith(from.slice(-10)) || from.endsWith(senderDigits.slice(-10))))
+  if (!fromCustomer) {
+    console.log(`[telinfy] skip message.created sender="${maskDigits(sender)}" type=${firstStr(m.type)}`)
+    return []
+  }
+  if (!from || !messageId) return []
+
+  const type = firstStr(m.type).toLowerCase() || 'text'
+  const base = { messageId, from, name: firstStr(m.senderName, conv.name) || null, providerType: type }
+  const text = firstStr(m.content)
+  if (type === 'text' || type === 'button' || type === 'interactive') {
+    return text ? [{ ...base, kind: type === 'text' ? 'text' : 'interactive', text }] : []
+  }
+  if (type === 'location') {
+    const lat = Number(m.latitude ?? asObj(m.location).latitude)
+    const lng = Number(m.longitude ?? asObj(m.location).longitude)
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      return [{ ...base, kind: 'location', text: `My location: ${lat}, ${lng}`, location: { lat, lng } }]
+    }
+    return [{ ...base, kind: 'location', text: text ? `My location: ${text}` : '', location: null }]
+  }
+  if (['image', 'video', 'audio', 'document', 'sticker', 'file'].includes(type)) {
+    return [{ ...base, kind: 'media', text: '', hasImage: type === 'image' || type === 'document' }]
+  }
+  return [{ ...base, kind: 'unsupported', text }]
 }
 
 export function parseTelinfyConsoleInbound(body: unknown): InboundWhatsApp[] {
   const root = asObj(body)
   const event = firstStr(root.event, root.event_type, root.eventType, root.type).toLowerCase()
   if (event && !/message[._ ]?created/.test(event)) return []
+
+  const inbox = parseInboxEvent(root)
+  if (inbox) return inbox
 
   const m = Object.keys(asObj(root.message)).length ? asObj(root.message) : asObj(root.data).id ? asObj(root.data) : root
   if (!isIncoming(m)) return []
