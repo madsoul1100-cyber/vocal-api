@@ -6,6 +6,7 @@ import {
   parseTelinfyConsoleInbound,
   parseTelinfyFailures,
   parseTelinfyInbound,
+  wasRecentlySent,
 } from '@/modules/bharosa/whatsapp/telinfy.js'
 
 /**
@@ -29,6 +30,10 @@ function tokenOk(req: Request): boolean {
   const b = Buffer.from(expected)
   return a.length === b.length && crypto.timingSafeEqual(a, b)
 }
+
+const BURST_WINDOW_MS = 2 * 60_000
+const BURST_MAX = 12 // a real person rarely sends more than this in 2 minutes
+const bursts = new Map<string, number[]>()
 
 // Per-number queue: messages from one citizen are handled strictly in order.
 const queues = new Map<string, Promise<void>>()
@@ -84,7 +89,20 @@ router.post('/whatsapp', (req, res) => {
     console.log(`[telinfy] payload shape (${inbound.length} inbound): ${JSON.stringify(describeShape(req.body))}`)
   }
 
+  // Per-number burst limit: a hard stop if anything ever makes the bot talk to itself.
+  const now = Date.now()
   for (const msg of inbound) {
+    if (wasRecentlySent(msg.from, msg.text)) {
+      console.log(`[telinfy] dropped echo of our own reply to ***${msg.from.slice(-4)}`)
+      continue
+    }
+    const hits = (bursts.get(msg.from) ?? []).filter((t) => now - t < BURST_WINDOW_MS)
+    if (hits.length >= BURST_MAX) {
+      console.warn(`[telinfy] burst limit hit for ***${msg.from.slice(-4)} — ignoring message`)
+      continue
+    }
+    hits.push(now)
+    bursts.set(msg.from, hits)
     enqueue(msg.from, () => handleWhatsAppInbound({ orgId, msg }))
   }
 })

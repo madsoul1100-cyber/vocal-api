@@ -85,7 +85,33 @@ function pickMessageId(json: Record<string, unknown> | null): string {
   return candidate !== undefined && candidate !== null ? String(candidate) : `telinfy-${Date.now()}`
 }
 
+// ---------------------------------------------------------------------------
+// Echo guard: remember what we sent to each number for a few minutes. If the inbox webhook
+// reports one of those texts back as a new message, it is our own reply, not the customer.
+// ---------------------------------------------------------------------------
+const ECHO_TTL_MS = 10 * 60_000
+const recentSent = new Map<string, Array<{ text: string; at: number }>>()
+
+const normEcho = (t: string) => t.replace(/\s+/g, ' ').trim().toLowerCase()
+
+function rememberSent(to: string, body: string): void {
+  const key = toWaDigits(to)
+  const now = Date.now()
+  const list = (recentSent.get(key) ?? []).filter((e) => now - e.at < ECHO_TTL_MS)
+  list.push({ text: normEcho(body), at: now })
+  recentSent.set(key, list.slice(-30))
+}
+
+export function wasRecentlySent(from: string, text: string): boolean {
+  const list = recentSent.get(toWaDigits(from))
+  if (!list || !text) return false
+  const now = Date.now()
+  const t = normEcho(text)
+  return list.some((e) => now - e.at < ECHO_TTL_MS && e.text === t)
+}
+
 async function sendOneText(to: string, body: string): Promise<SendResult> {
+  rememberSent(to, body)
   if (!telinfyConfigured()) {
     if (process.env.NODE_ENV === 'development') {
       console.info(`[bharosa:whatsapp:console] to=${to}\n  ${body.replace(/\n/g, '\n  ')}`)
@@ -316,7 +342,9 @@ function isIncoming(m: Obj): boolean {
   return st === 'contact' || st === 'customer'
 }
 
-const CUSTOMER_SENDERS = new Set(['contact', 'customer', 'incoming', 'inbound', 'client', 'visitor', 'end_user', 'enduser'])
+// Telinfy inbox uses sender="user" for the WhatsApp customer (confirmed in production logs).
+// Echo protection for our own replies is done separately by wasRecentlySent().
+const CUSTOMER_SENDERS = new Set(['user', 'contact', 'customer', 'incoming', 'inbound', 'client', 'visitor', 'end_user', 'enduser'])
 
 /** Mask digits so a phone number never reaches the logs. */
 function maskDigits(v: string): string {
