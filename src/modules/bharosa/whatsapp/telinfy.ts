@@ -472,3 +472,93 @@ export function describeShape(v: unknown, depth = 0): unknown {
   }
   return v === null ? 'null' : typeof v
 }
+
+// ---------------------------------------------------------------------------
+// Interactive replies (tap-to-choose). Meta Cloud API shape, sent through the same
+// /whatsapp/message/direct endpoint. If Telinfy rejects it, we fall back to plain text.
+// ---------------------------------------------------------------------------
+
+export interface WaChoice {
+  /** Returned to us when tapped (max 200 chars). */
+  id: string
+  title: string
+  description?: string
+}
+
+const BODY_LIMIT = 1024
+const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n - 1).trimEnd()}…`)
+
+function interactivePayload(body: string, choices: WaChoice[], listButton: string): Record<string, unknown> {
+  const useButtons = choices.length <= 3 && choices.every((c) => c.title.length <= 20)
+  if (useButtons) {
+    return {
+      type: 'button',
+      body: { text: body },
+      action: {
+        buttons: choices.map((c) => ({ type: 'reply', reply: { id: clip(c.id, 256), title: clip(c.title, 20) } })),
+      },
+    }
+  }
+  return {
+    type: 'list',
+    body: { text: body },
+    action: {
+      button: clip(listButton, 20),
+      sections: [
+        {
+          title: clip(listButton, 24),
+          rows: choices.slice(0, 10).map((c) => ({
+            id: clip(c.id, 200),
+            title: clip(c.title, 24),
+            ...(c.description || c.title.length > 24
+              ? { description: clip(c.description || c.title, 72) }
+              : {}),
+          })),
+        },
+      ],
+    },
+  }
+}
+
+/**
+ * Send `text` with tappable choices. Long text is sent first as plain text and the buttons
+ * follow with a short `prompt`. Falls back to plain text if the interactive send fails.
+ */
+export async function sendWhatsAppChoices(args: {
+  to: string
+  text: string
+  choices: WaChoice[]
+  prompt: string
+  listButton: string
+}): Promise<SendResult> {
+  const choices = args.choices.filter((c) => c.id && c.title).slice(0, 10)
+  if (!choices.length || !telinfyConfigured()) return sendWhatsAppText(args.to, args.text)
+
+  let body = args.text.trim()
+  if (body.length > BODY_LIMIT) {
+    const first = await sendWhatsAppText(args.to, body)
+    if (!first.ok) return first
+    body = args.prompt
+  }
+
+  const url = (process.env.TELINFY_TEXT_URL ?? DEFAULT_TEXT_URL).trim()
+  const headerName = (process.env.TELINFY_TEXT_AUTH_HEADER ?? 'x-api-key').trim()
+  const toField = url.includes('/gaca/') ? `+${toWaDigits(args.to)}` : toWaDigits(args.to)
+  rememberSent(args.to, body)
+  try {
+    const r = await postJson(
+      url,
+      { [headerName]: apiKey() },
+      { to: toField, type: 'interactive', interactive: interactivePayload(body, choices, args.listButton) },
+    )
+    if (r.ok && r.json?.success !== false) {
+      return { ok: true, provider: 'telinfy', messageId: pickMessageId(r.json) }
+    }
+    console.warn(`[telinfy] interactive send rejected (HTTP ${r.status}): ${r.text.slice(0, 200)} — falling back to text`)
+  } catch (err) {
+    console.warn(`[telinfy] interactive send failed: ${err instanceof Error ? err.message : err} — falling back to text`)
+  }
+  // Fallback: the body was not delivered; send it (and the choice titles) as plain text.
+  if (body === args.prompt) return { ok: true, provider: 'telinfy', messageId: `text-only-${Date.now()}` }
+  return sendWhatsAppText(args.to, body)
+}

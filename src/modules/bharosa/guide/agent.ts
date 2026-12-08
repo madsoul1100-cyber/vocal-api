@@ -1221,11 +1221,15 @@ async function phrase(
   const latestUser =
     latestText || [...history].reverse().find((m) => m.role === 'user')?.body || ''
   // A reply cut by the token limit must never reach the citizen mid-word.
+  if (!result.ok) console.warn(`[guide] llm failed (${mode}): ${result.error.slice(0, 200)}`)
   const modelText = result.ok ? (result.truncated ? dropDanglingTail(result.text) : result.text) : ''
-  const raw = modelText.length >= 20 ? modelText : facts
   if (mode === 'open') {
-    return clipAtSentence(stripAccidentalDeskCta(preserveChatFormatting(raw)), 3200) || facts
+    // In open mode `facts` is an instruction for the model (searchIntro/searchEmpty), never
+    // citizen-facing text. Return '' so answerOpen() uses its friendly clarifying fallback.
+    if (modelText.length < 20) return ''
+    return clipAtSentence(stripAccidentalDeskCta(preserveChatFormatting(modelText)), 3200)
   }
+  const raw = modelText.length >= 20 ? modelText : facts
   return spokenAnswer(raw, facts, latestUser, keepHelpline)
 }
 

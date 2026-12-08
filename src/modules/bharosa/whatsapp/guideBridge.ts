@@ -11,7 +11,7 @@ import { HttpError } from '@/modules/bharosa/common.js'
 import { handleGuideTurn, type GuideTurn } from '@/modules/bharosa/guide/agent.js'
 import type { GuideLang } from '@/modules/bharosa/guide/playbooks.js'
 import { loadGuideSession } from '@/modules/bharosa/guide/store.js'
-import { sendWhatsAppText, type InboundWhatsApp } from './telinfy.js'
+import { sendWhatsAppChoices, sendWhatsAppText, type InboundWhatsApp, type WaChoice } from './telinfy.js'
 
 /** Reuse the same chat if the citizen wrote within this many hours; otherwise start fresh. */
 function sessionTtlHours(): number {
@@ -61,6 +61,90 @@ const COPY: Record<
     draftHeader: 'विभाग को ड्राफ़्ट ईमेल',
     draftHint: 'विभाग को भेजने के लिए *SEND* लिखें, या बताएँ क्या बदलना है।',
   },
+}
+
+// ---------------------------------------------------------------------------
+// Tap-to-choose: turn the guide's case_choices / electricity actions into WhatsApp buttons,
+// and turn a tapped button back into the same message the website sends for that button.
+// ---------------------------------------------------------------------------
+
+const CHOICE_COPY: Record<GuideLang, { prompt: string; listButton: string }> = {
+  en: { prompt: 'Choose an option:', listButton: 'Options' },
+  te: { prompt: 'ఒకటి ఎంచుకోండి:', listButton: 'ఎంపికలు' },
+  hi: { prompt: 'एक विकल्प चुनें:', listButton: 'विकल्प' },
+}
+
+// Same mapping as vocal-web GuidePage electricityAction().
+const ELECTRICITY_ACTION_MESSAGE: Record<string, string> = {
+  correct: 'Looks correct, please explain',
+  fix: 'Something is wrong',
+  why_high: 'Why is the bill so high?',
+  same_connection: 'Same connection',
+  new_connection_history: 'New connection history',
+  home: 'home',
+  shop: 'shop',
+  farm: 'farm',
+}
+
+type ChoiceWithMessage = WaChoice & { message: string }
+
+function choicesForTurn(turn: GuideTurn): ChoiceWithMessage[] {
+  const out: ChoiceWithMessage[] = []
+  for (const c of turn.case_choices ?? []) {
+    // Same mapping as vocal-web GuidePage pickCase().
+    const message =
+      c.kind === 'action'
+        ? c.id === 'see_more'
+          ? 'see more'
+          : c.id === 'new_issue'
+            ? '__case:action:new_issue'
+            : c.title
+        : `__case:${c.kind}:${c.id}`
+    out.push({ id: message, title: c.title, description: c.status_label ?? undefined, message })
+  }
+  for (const a of turn.electricity?.actions ?? []) {
+    const message = ELECTRICITY_ACTION_MESSAGE[a.id]
+    if (message) out.push({ id: message, title: a.label, message })
+  }
+  return out.slice(0, 10)
+}
+
+/** Choices last offered to each number (in memory; a restart just falls back to typed replies). */
+const offered = new Map<string, { at: number; byKey: Map<string, string> }>()
+const OFFER_TTL_MS = 24 * 3_600_000
+const tapKey = (s: string) => s.replace(/[…]+$/, '').replace(/\s+/g, ' ').trim().toLowerCase()
+
+function rememberOffered(wa: string, choices: ChoiceWithMessage[]): void {
+  if (!choices.length) {
+    offered.delete(wa)
+    return
+  }
+  const byKey = new Map<string, string>()
+  for (const c of choices) {
+    byKey.set(tapKey(c.id), c.message)
+    byKey.set(tapKey(c.title), c.message)
+    byKey.set(tapKey(c.title.slice(0, 19)), c.message) // button titles are clipped to 20 chars
+    byKey.set(tapKey(c.title.slice(0, 23)), c.message) // list row titles are clipped to 24 chars
+  }
+  offered.set(wa, { at: Date.now(), byKey })
+}
+
+/** If the citizen tapped (or typed exactly) one of the offered choices, return the web message for it. */
+function resolveTap(wa: string, text: string): string | null {
+  const o = offered.get(wa)
+  if (!o || Date.now() - o.at > OFFER_TTL_MS || !text) return null
+  return o.byKey.get(tapKey(text)) ?? null
+}
+
+async function sendTurn(wa: string, turn: GuideTurn, prefix = ''): Promise<{ ok: boolean; error?: string; provider?: string }> {
+  const text = `${prefix}${formatReply(turn)}`
+  // While a draft email awaits SEND, keep it plain text (the SEND confirmation is typed).
+  const choices = turn.draft && turn.status !== 'raised' ? [] : choicesForTurn(turn)
+  rememberOffered(wa, choices)
+  const c = CHOICE_COPY[turn.language]
+  return choices.length
+    ? sendWhatsAppChoices({ to: wa, text, choices, prompt: c.prompt, listButton: c.listButton })
+    : sendWhatsAppText(wa, text)
 }
 
 /** Returns true the first time a provider message id is seen (webhooks are retried). */
@@ -143,8 +227,7 @@ export async function handleWhatsAppInbound(args: { orgId: string; msg: InboundW
       })
       lang = turn.language
       await bindSession(orgId, wa, turn.session_id)
-      const body = `${COPY[lang].billPhotoHint}\n\n${formatReply(turn)}`
-      const sent = await sendWhatsAppText(wa, body)
+      const sent = await sendTurn(wa, turn, `${COPY[lang].billPhotoHint}\n\n`)
       if (!sent.ok) console.error(`${tag} send failed: ${sent.error}`)
       return
     }
@@ -161,6 +244,13 @@ export async function handleWhatsAppInbound(args: { orgId: string; msg: InboundW
       displayName: msg.name,
       channel: 'whatsapp',
     })
+
+    // A tapped button arrives as its id or title; map it to what the website would send.
+    const tapped = msg.text ? resolveTap(wa, msg.text) : null
+    if (tapped) {
+      console.log(`${tag} tapped choice`)
+      msg.text = tapped
+    }
 
     const reset = msg.text ? RESET_RE.test(msg.text) : false
     const existing = reset ? null : await activeSessionId(orgId, wa)
@@ -193,7 +283,7 @@ export async function handleWhatsAppInbound(args: { orgId: string; msg: InboundW
 
     await bindSession(orgId, wa, turn.session_id)
 
-    const sent = await sendWhatsAppText(wa, formatReply(turn))
+    const sent = await sendTurn(wa, turn)
     if (!sent.ok) {
       console.error(`${tag} send failed: ${sent.error}`)
     } else {
