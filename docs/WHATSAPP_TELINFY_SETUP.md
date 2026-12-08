@@ -34,8 +34,8 @@ User ◄──WhatsApp── Meta ◄── Telinfy ◄──POST── sendWhat
 TELINFY_API_KEY=...                       # from Telinfy
 TELINFY_WEBHOOK_TOKEN=$(openssl rand -hex 24)   # keep only in .env.local, never commit
 # Optional overrides (defaults shown in .env.example):
-# TELINFY_TEXT_URL=https://api.telinfy.net/gaca/whatsapp/message/direct
-# TELINFY_TEXT_AUTH_HEADER=Api-Key
+# TELINFY_TEXT_URL=https://hub.telinfy.com/unified/developer/api/v1/whatsapp/message/direct
+# TELINFY_TEXT_AUTH_HEADER=x-api-key
 ```
 
 `ORG_ID` must already be set. Without `TELINFY_WEBHOOK_TOKEN` the webhook rejects all requests in production.
@@ -60,7 +60,7 @@ https://prod.my-leader.in/webhooks/telinfy/whatsapp?token=<TELINFY_WEBHOOK_TOKEN
 1. **Do NOT create a chatbot in ChatBot Builder**, and ask support to keep `chatbotEnabled` and
    `quickReplyEnabled` **off** for the WABA — otherwise Telinfy's bot replies alongside ours.
 2. **Get the API key** (Developer APIs page, or from Telinfy support). Confirm it is valid for
-   `POST https://api.telinfy.net/gaca/whatsapp/message/direct` with header `Api-Key` (send test below).
+   `POST https://hub.telinfy.com/unified/developer/api/v1/whatsapp/message/direct` with header `x-api-key` (customer key `tk_live_…`; send test below). Add the server public IP to the key's IP whitelist.
 3. **Partner Webhook URL** — Telinfy support registers it (it is a paid add-on on their side):
    `https://prod.my-leader.in/webhooks/telinfy/whatsapp?token=<TELINFY_WEBHOOK_TOKEN>`
    Ask them to forward **incoming messages and status updates** in Meta Cloud API format.
@@ -69,9 +69,9 @@ https://prod.my-leader.in/webhooks/telinfy/whatsapp?token=<TELINFY_WEBHOOK_TOKEN
 ## Send test (checks the API key + endpoint)
 
 ```bash
-curl -sS -X POST https://api.telinfy.net/gaca/whatsapp/message/direct \
-  -H "Api-Key: $TELINFY_API_KEY" -H 'Content-Type: application/json' \
-  -d '{"to":"+91XXXXXXXXXX","type":"text","text":{"previewUrl":false,"body":"Hello from Bharosa"}}'
+curl -sS -X POST https://hub.telinfy.com/unified/developer/api/v1/whatsapp/message/direct \
+  -H "x-api-key: $TELINFY_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"to":"91XXXXXXXXXX","type":"text","text":{"previewUrl":false,"body":"Hello from Bharosa"}}'
 # The +91 number must have messaged the business number in the last 24h (free text only works then).
 ```
 
@@ -88,5 +88,5 @@ curl -X POST "https://prod.my-leader.in/webhooks/telinfy/whatsapp?token=$TOKEN" 
 ## Watch-outs
 
 * Delivery failures (e.g. Meta 131047 "re-engagement", 24h window) are logged as `[telinfy] delivery failed …`.
-* The free-text endpoint in Telinfy's older docs is `api.telinfy.net/gaca/whatsapp/message/direct`;
+* Legacy free-text endpoint (old Telinfy cloud) was `api.telinfy.net/gaca/whatsapp/message/direct` + `Api-Key` header;
   confirm with Telinfy it is enabled for your account (override with `TELINFY_TEXT_URL`).

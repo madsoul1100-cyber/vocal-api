@@ -4,7 +4,9 @@
  * Docs: https://telinfy.ai/developer  and  https://telinfy-cloud.readme.io
  *
  *  - Free-text reply (inside the 24h customer-service window):
- *      POST {TELINFY_TEXT_URL}   header `Api-Key`   body {to, type:"text", text:{previewUrl, body}}
+ *      POST {TELINFY_TEXT_URL}   header `x-api-key` (customer key tk_live_…)   body {to, type:"text", text:{previewUrl, body}}
+ *      Default: hub.telinfy.com/unified/developer/api/v1/whatsapp/message/direct. The key's IP
+ *      whitelist must include the server's public IP.
  *  - Template message (business-initiated / after 24h):
  *      POST {TELINFY_BASE_URL}/whatsapp/messages   header `x-api-key`   body {phoneNumber, template}
  *  - Inbound: Telinfy POSTs a Meta-format payload to our webhook (entry[].changes[].value.messages[]).
@@ -15,7 +17,8 @@ export type SendResult =
   | { ok: false; provider: 'telinfy'; error: string }
 
 const DEFAULT_BASE_URL = 'https://hub.telinfy.com/unified/developer/api/v1'
-const DEFAULT_TEXT_URL = 'https://api.telinfy.net/gaca/whatsapp/message/direct'
+// hub.telinfy.com API docs → WhatsApp → POST /whatsapp/message/direct ("Free-form reply", customer key).
+const DEFAULT_TEXT_URL = 'https://hub.telinfy.com/unified/developer/api/v1/whatsapp/message/direct'
 const WA_TEXT_LIMIT = 4000 // WhatsApp hard limit is 4096
 
 function apiKey(): string {
@@ -120,12 +123,14 @@ async function sendOneText(to: string, body: string): Promise<SendResult> {
     return { ok: false, provider: 'telinfy', error: 'TELINFY_API_KEY not configured' }
   }
   const url = (process.env.TELINFY_TEXT_URL ?? DEFAULT_TEXT_URL).trim()
-  const headerName = (process.env.TELINFY_TEXT_AUTH_HEADER ?? 'Api-Key').trim()
+  const headerName = (process.env.TELINFY_TEXT_AUTH_HEADER ?? 'x-api-key').trim()
+  // The hub wants digits with country code (919876543210); the legacy gaca API wanted +91…
+  const toField = url.includes('/gaca/') ? `+${toWaDigits(to)}` : toWaDigits(to)
   try {
     const r = await postJson(
       url,
       { [headerName]: apiKey() },
-      { to: `+${toWaDigits(to)}`, type: 'text', text: { previewUrl: true, body } },
+      { to: toField, type: 'text', text: { previewUrl: true, body } },
     )
     if (!r.ok || r.json?.success === false) {
       return { ok: false, provider: 'telinfy', error: `HTTP ${r.status}: ${r.text.slice(0, 300)}` }
