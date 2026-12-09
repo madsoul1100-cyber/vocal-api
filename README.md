@@ -2,6 +2,10 @@
 
 Express backend for My Leader. Migrated from the Next.js monolith (`vocal-app`).
 
+## Git branches
+
+Only **`dev`** and **`main`** are long-lived; **`main` is production**. Create feature branches from `dev`, merge them back into `dev`, then delete them. Merge `dev` into `main` only for an approved release. See `.cursor/rules/branching.mdc`.
+
 ## Local development
 
 ```bash

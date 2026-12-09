@@ -1,0 +1,14 @@
+---
+description: Git branching rule - only dev and main are long-lived; main is production
+alwaysApply: true
+---
+
+# Git branching
+
+- Only two long-lived branches: **`dev`** (integration) and **`main`** (production).
+- **`main` is production.** Never commit, merge or push to `main` directly unless the owner explicitly asks for a release.
+- Do work on short-lived feature branches cut from `dev`; merge them into `dev` (normal merge, no force-push) and **delete the branch** (local and `origin`) once merged.
+- Release = merge `dev` into `main` only when the owner approves.
+- No other long-lived branches. If a branch has unmerged work you must drop, tag it `archive/<branch>` first.
+- Never force-push, rewrite shared history, or bypass hooks (`--no-verify`).
+- Whenever a repo change affects routes, contracts, workflow or structure, update these Cursor rules, `README.md` and `docs/` in the same change.
