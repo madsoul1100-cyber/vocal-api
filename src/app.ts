@@ -51,6 +51,8 @@ app.get('/health', (_req, res) => {
 
 app.use(express.json({ limit: '10mb' }))
 
+// TODO(bharosa-v2): remove app.use('/v1') and src/routes/v1/ once vocal-web
+// (and any other clients) are fully on /v2. Keep the mount until then.
 app.use('/v1', v1Router)
 app.use('/v2', v2Router)
 

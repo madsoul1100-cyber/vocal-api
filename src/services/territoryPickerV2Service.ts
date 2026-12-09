@@ -1,6 +1,6 @@
 /**
- * v2 territory picker — search + pagination for cascade UI.
- * v1 routes keep unpaginated behavior via territoryService directly.
+ * Territory picker — search + pagination for cascade UI (`/v2/workers/territories/*`).
+ * Legacy unpaginated lists still use territoryService directly where needed.
  */
 
 import {

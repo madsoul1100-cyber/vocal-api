@@ -11,7 +11,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     if (!user) {
       res.status(401).json({
         error: 'Unauthorized',
-        message: 'Invalid or expired Bearer token. Sign in again via POST /v1/auth/login.',
+        message: 'Invalid or expired Bearer token. Sign in again via POST /v2/auth/login.',
       })
       return
     }
@@ -37,6 +37,6 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
   res.status(401).json({
     error: 'Unauthorized',
-    message: 'Missing Bearer token. Sign in via POST /v1/auth/login.',
+    message: 'Missing Bearer token. Sign in via POST /v2/auth/login.',
   })
 }

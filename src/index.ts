@@ -15,15 +15,15 @@ app.listen(port, () => {
   )
   if (isDevAuthBypassEnabled()) {
     console.warn(
-      '  warn: DEV auth bypass ON — /v1/* and /v2/* accept requests without JWT (NODE_ENV=development)',
+      '  warn: DEV auth bypass ON — /v2/* (and legacy /v1/*) accept requests without JWT (NODE_ENV=development)',
     )
-    console.log(`  auth:     POST http://localhost:${port}/v1/auth/login`)
-    console.log(`  auth:     GET  http://localhost:${port}/v1/auth/me  (no token in dev)`)
+    console.log(`  auth:     POST http://localhost:${port}/v2/auth/login`)
+    console.log(`  auth:     GET  http://localhost:${port}/v2/auth/me  (no token in dev)`)
   } else {
-    console.log(`  auth:     POST http://localhost:${port}/v1/auth/login`)
-    console.log(`  auth:     GET  http://localhost:${port}/v1/auth/me  (Bearer JWT)`)
+    console.log(`  auth:     POST http://localhost:${port}/v2/auth/login`)
+    console.log(`  auth:     GET  http://localhost:${port}/v2/auth/me  (Bearer JWT)`)
   }
-  console.log(`  api:      /v1/*  /v2/* (v2 copy of v1 — change responses in src/routes/v2/)`)
+  console.log(`  api:      /v2/* (primary)  /v1/* (legacy — kept for vocal-web until migrated)`)
   console.log(`  health:   GET  http://localhost:${port}/health`)
   const otp = getOtpDeliveryStatus()
   console.log(

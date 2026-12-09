@@ -125,7 +125,7 @@ async function main() {
 
     console.log(`\nDone. ${ok} updated, ${skipped} skipped, ${targets.length} total`)
     console.log(`Password: ${PASSWORD}`)
-    console.log('Login: POST http://localhost:3001/v1/auth/login')
+    console.log('Login: POST http://localhost:3001/v2/auth/login')
   } finally {
     await pool.end()
   }

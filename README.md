@@ -22,14 +22,14 @@ API runs at **http://localhost:3001**
 
 | Version | Base path | Source |
 |---------|-----------|--------|
-| v1 | `/v1/*` | `src/routes/v1/` (stable for existing clients) |
-| v2 | `/v2/*` | `src/routes/v2/` (copy of v1; evolve response shapes here) |
+| **v2 (primary)** | `/v2/*` | `src/routes/v2/` — Flutter / Bharosa clients |
+| v1 (legacy) | `/v1/*` | `src/routes/v1/` — kept for vocal-web until migrated |
 
-Business logic stays in `src/services/` — both versions call the same services until you fork behavior.
+Business logic stays in `src/services/`. Prefer **v2** for all new work.
 
 ### v2 directory (paginated)
 
-`GET /v2/directory` — v1 unchanged; v2 adds pagination and filters.
+`GET /v2/directory` — pagination and filters. Also `GET /v2/directory/catalogs` and `GET /v2/directory/catalogs/:id` (published board directories).
 
 | Query param | Description |
 |-------------|-------------|
@@ -204,17 +204,18 @@ npm run generate:ai-suggestion -- <ticket-uuid> --force   # if a pending row alr
 | Endpoint | Description |
 |----------|-------------|
 | `GET /health` | Health check (`auth: jwt`) |
-| `POST /v1/auth/login` | Email + password → JWT (`{ token, user }`) |
-| `GET /v1/auth/me` | Current user (Bearer JWT) |
-| `GET /v1/me` | Same as `/v1/auth/me` (compat) |
-| `GET /v1/tickets` | Ticket list |
-| `GET /v1/tickets/:id` | Ticket detail |
+| `POST /v2/auth/login` | Email + password → JWT (`{ token, user }`) |
+| `GET /v2/auth/me` | Current user (Bearer JWT) |
+| `GET /v2/me` | Same as `/v2/auth/me` (compat) |
+| `GET /v2/tickets` | Ticket list |
+| `GET /v2/tickets/:id` | Ticket detail |
+| `GET /v2/directory/catalogs` | Published board directory catalogs |
 | `POST /webhooks/telegram` | Citizen bot webhook |
 | `POST /webhooks/telegram-worker` | Worker bot webhook |
 
 ## Auth
 
-JWT issued by `POST /v1/auth/login` (email + `users.password_hash`). Protected routes require `Authorization: Bearer <token>`.
+JWT issued by `POST /v2/auth/login` (email + `users.password_hash`). Protected routes require `Authorization: Bearer <token>`.
 
 Set `JWT_SECRET` (min 32 characters) and `DATABASE_URL` in `.env.local`. Apply migration `007_user_password_auth.sql`, then seed passwords:
 
