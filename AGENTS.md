@@ -39,28 +39,28 @@
 
 ## Migrations & data
 
-- Migrate/seed commands (`npm run db:migrate`, `db:setup`, `seed:*`, import scripts): **ask first**, and only against **local** Postgres.
-- `npm run db:check` hits whatever `DATABASE_URL` is configured — treat as dangerous if that URL is remote; do not run it casually.
+- Every DB / migration / seed / import / backfill script needs **Sumukha's OK** first.
+- **Never** point `DATABASE_URL` or Supabase at a non-local DB from Claude. Prefer local Postgres only.
+- Package scripts: `npm run db:*` (includes `db:migrate`, `db:setup`, `db:check`), `seed:*`, `backfill:*`, `import:*`.
 - Never point evals at production (`GUIDE_BASE` defaults to `http://localhost:3001`).
 
-## Tests / checks (no formal test runner)
+## Testing
 
-Offline (safe default for agents):
+Safe offline checks (default for agents):
 
 ```bash
+npm run typecheck
 npx tsx scripts/guide-unit-checks.ts
 npx tsx scripts/electricity-unit-checks.ts
-npm run typecheck
 ```
 
-Needs local API / may hit LLM or configured DB — **ask** before running:
+Needs **Sumukha's OK** first:
 
-- `node scripts/guide-conversation-evals.mjs` (HTTP to `GUIDE_BASE`)
-- `node scripts/guide-mock-chats.mjs` (localhost API)
-- `scripts/test-user-relations.ts`, `db:check`, seeds, backfills (use env DB — can be remote)
-- `scripts/sarvam-hello.mjs` (live Sarvam API)
+- Any DB / migration / seed / import / backfill (`npm run db:*`, `seed:*`, `backfill:*`, `import:*`, `scripts/test-user-relations.ts`, …)
+- Anything calling **Sarvam** or other live APIs (`scripts/sarvam-hello.mjs` is denied in Claude settings)
+- Guide HTTP evals (`node scripts/guide-conversation-evals.mjs`)
 
-There is no `npm test` / `npm run lint` yet — use **typecheck** + offline unit-check scripts.
+There is no `npm test` / `npm run lint` yet — use typecheck + the two offline unit-check scripts.
 
 ## Cursor rules
 

@@ -2,9 +2,8 @@
   "permissions": {
     "allow": [
       "Bash(npm run typecheck*)",
-      "Bash(npx tsc --noEmit*)",
-      "Bash(npx tsx scripts/guide-unit-checks.ts*)",
-      "Bash(npx tsx scripts/electricity-unit-checks.ts*)",
+      "Bash(npx tsx scripts/guide-unit-checks.ts)",
+      "Bash(npx tsx scripts/electricity-unit-checks.ts)",
       "Bash(git status*)",
       "Bash(git diff*)",
       "Bash(git log*)"
@@ -13,18 +12,16 @@
       "Bash(npm install*)",
       "Bash(npm run db:*)",
       "Bash(npm run seed:*)",
-      "Bash(npx tsx scripts/db-*)",
-      "Bash(npx tsx scripts/seed-*)",
-      "Bash(npx tsx scripts/import-*)",
-      "Bash(npx tsx scripts/backfill-*)",
-      "Bash(node scripts/guide-conversation-evals.mjs*)",
-      "Bash(node scripts/guide-mock-chats.mjs*)",
+      "Bash(npm run backfill:*)",
+      "Bash(npm run import:*)",
       "Bash(npx tsx scripts/test-user-relations.ts*)",
+      "Bash(node scripts/guide-conversation-evals.mjs*)",
       "Bash(git commit*)"
     ],
     "deny": [
       "Read(./.env*)",
       "Read(./**/.env*)",
+      "Bash(node scripts/sarvam-hello.mjs*)",
       "Bash(git push*)"
     ]
   },
