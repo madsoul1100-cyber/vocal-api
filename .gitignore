@@ -10,6 +10,10 @@ dist/
 .env.local
 !.env.example
 
+# Claude Code local overrides (not committed)
+.claude/settings.local.json
+CLAUDE.local.md
+
 # Logs
 logs/
 *.log

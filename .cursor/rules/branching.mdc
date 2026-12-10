@@ -1,22 +1,18 @@
 ---
-description: Git branching rule - only dev and main are long-lived; main is production
+description: Git branching + v2 API — see AGENTS.md
 alwaysApply: true
 ---
 
-# Git branching
+# Git branching & API version
 
-- Only two long-lived branches: **`dev`** (integration) and **`main`** (production).
-- **`main` is production.** Never commit, merge or push to `main` directly unless the owner explicitly asks for a release.
-- Do work on short-lived feature branches cut from `dev`; merge them into `dev` (normal merge, no force-push) and **delete the branch** (local and `origin`) once merged.
-- Release = merge `dev` into `main` only when the owner approves.
-- No other long-lived branches. If a branch has unmerged work you must drop, tag it `archive/<branch>` first.
-- Never force-push, rewrite shared history, or bypass hooks (`--no-verify`).
-- Whenever a repo change affects routes, contracts, workflow or structure, update these Cursor rules, `README.md` and `docs/` in the same change.
+**Source of truth:** [`AGENTS.md`](../../AGENTS.md). Keep this file in sync when branching or v2 policy changes.
 
-# API version (Bharosa)
+## Summary (do not diverge from AGENTS.md)
 
-- **v2 only**, in both the Flutter app and vocal-api. Citizens use **`/v2/public/*`**; staff use **`/v2/*`** and **`/v2/bharosa/*`**.
-- **No new v1 routes, v1 clients or v1 calls.** Don't add endpoints under `src/routes/v1/` and don't build or hardcode `/v1/...` paths in the app (including docs, examples and test fixtures).
-- **Existing v1 leftovers must be moved to v2 and then removed.** If a v1-only endpoint still has a consumer, add a v2 equivalent first, switch the consumer, then delete the v1 code. Remove the `/v1` mount in `src/app.ts` only after nothing depends on it (TODO kept in `src/app.ts` while vocal-web still uses `/v1`).
-- Staff auth implementation lives in `src/routes/v2/auth.ts` (v1 re-exports it). Directory catalogs are on `/v2/directory/catalogs`.
-- API base URLs in config and docs end in `/v2`.
+- Long-lived branches: **`dev`** (integration) and **`main`** (production only).
+- Feature work from `dev` → merge to `dev` → delete branch. Release = merge `dev` → `main` when approved.
+- No force-push, no history rewrite, no `--no-verify`.
+- **v2 only** for new work — citizens `/v2/public/*`; staff `/v2/*` and `/v2/bharosa/*`. No new v1 routes/clients. Migrate remaining v1 consumers before removing the `/v1` mount.
+- Staff auth: `src/routes/v2/auth.ts`. Directory catalogs: `/v2/directory/catalogs`.
+- Never migrate/seed against a non-local DB; never read `.env*` secrets in agent sessions.
+- When routes/contracts/workflow change, update `AGENTS.md`, these rules, `README.md`, and `docs/` together.
