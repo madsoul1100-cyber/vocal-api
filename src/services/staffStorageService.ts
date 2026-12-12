@@ -232,11 +232,37 @@ export async function ensureDefaultStaffProfileAsset(): Promise<
   return { ok: true, storage_path }
 }
 
+/**
+ * Objects confirmed to exist (key -> expiry). A positive cache only: a missing object is
+ * re-checked every time, so an upload that completes a moment later is never hidden.
+ */
+const EXISTS_CACHE_MS = 10 * 60_000
+const existsCache = new Map<string, number>()
+
+async function staffObjectExistsCached(key: string): Promise<boolean> {
+  const now = Date.now()
+  const until = existsCache.get(key)
+  if (until && until > now) return true
+  try {
+    await s3Client().send(new HeadObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }))
+  } catch {
+    return false
+  }
+  if (existsCache.size >= 5000) existsCache.clear()
+  existsCache.set(key, now + EXISTS_CACHE_MS)
+  return true
+}
+
+/**
+ * Presigned GET URL, or null when the object does not exist (e.g. an old row pointing at a
+ * file that was never in S3) or signing fails. Callers fall back to the default avatar.
+ */
 export async function signedUrlForStaffStorage(
   storagePath: string | null | undefined,
 ): Promise<string | null> {
   if (!storagePath || !isS3Configured()) return null
   const { key } = parseStorageRef(storagePath)
+  if (!(await staffObjectExistsCached(key))) return null
   try {
     return toPublicPresignedUrl(
       await getSignedUrl(
@@ -449,7 +475,14 @@ export async function enrichStaffMediaUrls<T extends {
   if (isDefaultStaffProfilePath(profilePath)) {
     await ensureDefaultStaffProfileAsset()
   }
-  const profile_image_url = await signedUrlForStaffStorage(profilePath)
+  let profile_image_url = await signedUrlForStaffStorage(profilePath)
+  if (!profile_image_url && !isDefaultStaffProfilePath(profilePath)) {
+    // The user's own photo is missing from storage: show the default avatar instead.
+    await ensureDefaultStaffProfileAsset()
+    profile_image_url = await signedUrlForStaffStorage(
+      resolveStaffProfileStoragePath(DEFAULT_STAFF_PROFILE_STORAGE_PATH),
+    )
+  }
   const kyc_documents = await Promise.all(
     row.kyc_documents.map(async (doc) => ({
       ...doc,

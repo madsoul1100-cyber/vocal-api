@@ -1,4 +1,12 @@
 import { dbQuery } from '@/lib/db.js'
+
+/** All SQL goes through this runner; tests swap it to capture queries without a database. */
+let runQuery: typeof dbQuery = dbQuery
+
+/** Test seam: capture generated SQL/params. Pass `null` to restore the real database runner. */
+export function setQueryRunnerForTests(fn: typeof dbQuery | null): void {
+  runQuery = fn ?? dbQuery
+}
 import {
   SQL_TICKET_DETAIL,
   SQL_TICKET_LIST,
@@ -376,7 +384,7 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
     }
     const returning = this.selectCols !== '*' ? ` RETURNING ${snakeCols(this.selectCols)}` : ' RETURNING *'
     const sql = `INSERT INTO ${this.table} (${cols.join(', ')}) VALUES ${valuesClause.join(', ')}${returning}`
-    const res = await dbQuery(sql, params)
+    const res = await runQuery(sql, params)
     const data = (this.wantSingle === 'single' || this.wantSingle === 'maybe'
       ? res.rows[0]
       : res.rows) as T
@@ -393,13 +401,13 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
     const set = cols.map((c, i) => setClauseFragment(c, i + 1)).join(', ')
     const { sql: where, params: wParams } = buildWhere(this.filters, vals.length + 1)
     if (!this.selectRequested) {
-      await dbQuery(`UPDATE ${this.table} SET ${set} WHERE ${where}`, [...vals, ...wParams])
+      await runQuery(`UPDATE ${this.table} SET ${set} WHERE ${where}`, [...vals, ...wParams])
       return { data: null, error: null }
     }
 
     // `.update(...).select(...)`: return the updated rows (with any embeds). Update first,
     // then re-select by primary key so the shared select/embed logic applies.
-    const res = await dbQuery<{ id: string }>(
+    const res = await runQuery<{ id: string }>(
       `UPDATE ${this.table} SET ${set} WHERE ${where} RETURNING id`,
       [...vals, ...wParams],
     )
@@ -417,7 +425,7 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
   private async runDelete(): Promise<DbResult<T>> {
     const { sql: where, params } = buildWhere(this.filters)
     const sql = `DELETE FROM ${this.table} WHERE ${where}`
-    await dbQuery(sql, params)
+    await runQuery(sql, params)
     return { data: null, error: null }
   }
 
@@ -435,7 +443,7 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
       VALUES (${placeholders})
       ON CONFLICT (${conflict}) DO UPDATE SET ${updates}
     `
-    await dbQuery(sql, params)
+    await runQuery(sql, params)
     return { data: null, error: null }
   }
 
@@ -455,9 +463,9 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
         baseSql += ` LIMIT $${params.length + 1} OFFSET $${params.length + 2}`
         params.push(this.limitN, this.offsetN ?? 0)
       }
-      const res = await dbQuery(baseSql, params)
+      const res = await runQuery(baseSql, params)
       if (this.countExact) {
-        const countRes = await dbQuery<{ c: string }>(
+        const countRes = await runQuery<{ c: string }>(
           `SELECT COUNT(*)::text AS c FROM users u
            INNER JOIN roles r ON r.id = u.role_id
            INNER JOIN organizations o ON o.id = u.organization_id
@@ -483,35 +491,35 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
         params.push(this.limitN, this.offsetN ?? 0)
       }
       if (this.countExact) {
-        const countRes = await dbQuery<{ c: string }>(
+        const countRes = await runQuery<{ c: string }>(
           `SELECT COUNT(*)::text AS c FROM tickets t WHERE ${where}`,
           params.slice(0, params.length - (this.limitN != null ? 2 : 0)),
         )
-        const res = await dbQuery(baseSql, params)
+        const res = await runQuery(baseSql, params)
         return this.finishSelect(res.rows as T[], Number(countRes.rows[0]?.c ?? 0))
       }
-      const res = await dbQuery(baseSql, params)
+      const res = await runQuery(baseSql, params)
       return this.finishSelect(res.rows as T[], res.rowCount)
     }
 
     if (embed === 'TICKET_DETAIL') {
       const { sql: where, params } = buildWhere(this.prefixWhere('t'))
       baseSql = `${SQL_TICKET_DETAIL} WHERE ${where}`
-      const res = await dbQuery(baseSql, params)
+      const res = await runQuery(baseSql, params)
       return this.finishSelect(res.rows as T[], res.rowCount)
     }
 
     if (embed === 'WORKER_DETAIL') {
       const { sql: where, params } = buildWhere(this.prefixWhere('u'))
       baseSql = `${SQL_WORKER_DETAIL} WHERE ${where} GROUP BY u.id, r.id`
-      const res = await dbQuery(baseSql, params)
+      const res = await runQuery(baseSql, params)
       return this.finishSelect(res.rows as T[], res.rowCount)
     }
 
     if (embed === 'WORKERS_TERRITORIES') {
       const { sql: where, params } = buildWhere(this.prefixWhere('u'))
       baseSql = `${SQL_WORKERS_WITH_TERRITORIES} WHERE ${where} GROUP BY u.id, u.full_name`
-      const res = await dbQuery(baseSql, params)
+      const res = await runQuery(baseSql, params)
       return this.finishSelect(res.rows as T[], res.rowCount)
     }
 
@@ -524,7 +532,7 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
         INNER JOIN roles r ON r.id = u.role_id
         WHERE ${where}
       `
-      const res = await dbQuery(baseSql, params)
+      const res = await runQuery(baseSql, params)
       return this.finishSelect(res.rows as T[], res.rowCount)
     }
 
@@ -546,7 +554,7 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
         baseSql += ` LIMIT $${lim} OFFSET $${off}`
         params.push(this.limitN, this.offsetN ?? 0)
       }
-      const res = await dbQuery(baseSql, params)
+      const res = await runQuery(baseSql, params)
       return this.finishSelect(res.rows as T[], res.rowCount)
     }
 
@@ -562,7 +570,7 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
         baseSql += ` LIMIT $${lim} OFFSET $${off}`
         params.push(this.limitN, this.offsetN ?? 0)
       }
-      const res = await dbQuery(baseSql, params)
+      const res = await runQuery(baseSql, params)
       return this.finishSelect(res.rows as T[], res.rowCount)
     }
 
@@ -570,7 +578,7 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
       const filters = remapTicketAssignmentFilters(this.filters)
       const { sql: where, params } = buildWhere(filters)
       if (this.countExact) {
-        const countRes = await dbQuery<{ c: string }>(
+        const countRes = await runQuery<{ c: string }>(
           `SELECT COUNT(*)::text AS c
            FROM ticket_assignments ta
            INNER JOIN tickets t ON t.id = ta.ticket_id
@@ -585,7 +593,7 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
         INNER JOIN tickets t ON t.id = ta.ticket_id
         WHERE ${where}
       `
-      const res = await dbQuery(baseSql, params)
+      const res = await runQuery(baseSql, params)
       return this.finishSelect(res.rows as T[], res.rowCount)
     }
 
@@ -615,15 +623,15 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
     }
 
     if (this.countExact) {
-      const countRes = await dbQuery<{ c: string }>(
+      const countRes = await runQuery<{ c: string }>(
         `SELECT COUNT(*)::text AS c FROM ${this.table} WHERE ${where}`,
         [...params].slice(0, params.length - (this.limitN != null ? (this.offsetN != null ? 2 : 1) : 0)),
       )
-      const res = await dbQuery(baseSql, params)
+      const res = await runQuery(baseSql, params)
       return this.finishSelect(res.rows as T[], Number(countRes.rows[0]?.c ?? 0))
     }
 
-    const res = await dbQuery(baseSql, params)
+    const res = await runQuery(baseSql, params)
     return this.finishSelect(res.rows as T[], res.rowCount)
   }
 
@@ -649,7 +657,7 @@ export class PostgresClient {
       if (fn === 'generate_ticket_number') {
         const orgSlug = args.org_slug as string
         const orgId = (args.org_id as string | undefined) ?? null
-        const res = await dbQuery<{ generate_ticket_number: string }>(
+        const res = await runQuery<{ generate_ticket_number: string }>(
           `SELECT generate_ticket_number($1::uuid, $2::text) AS generate_ticket_number`,
           [orgId, orgSlug],
         )

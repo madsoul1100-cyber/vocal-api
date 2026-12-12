@@ -52,11 +52,12 @@ interface SeedDoc {
   territories: SeedTerritory[]
 }
 
-const ORG_ID = process.env.ORG_ID?.trim()
-if (!ORG_ID) {
+const orgIdFromEnv = process.env.ORG_ID?.trim()
+if (!orgIdFromEnv) {
   console.error('ORG_ID is required in .env.local (the organization to load territories into)')
   process.exit(1)
 }
+const ORG_ID: string = orgIdFromEnv
 
 const seedArg = process.argv[2]?.trim()
 const seedPath = seedArg
