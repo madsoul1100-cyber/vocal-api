@@ -5,6 +5,7 @@ import {
   headTicketAttachmentObject,
   stripStoredImageMetadata,
 } from '@/services/attachmentService.js'
+import { InvalidImageError } from '@/lib/jpegMetadata.js'
 import { HttpError, num, str, uuid } from '../common.js'
 import { enqueueJob } from '../jobs/queue.js'
 import { getBharosaSettings } from '../settings.js'
@@ -117,8 +118,9 @@ export async function completeThreadEvidence(citizen: CitizenRow, ticketId: stri
   let size = head.sizeBytes
   try {
     size = (await stripStoredImageMetadata(storagePath, mime)) ?? size
-  } catch {
-    throw new HttpError(400, 'This image file is damaged or not a valid image', 'INVALID_IMAGE')
+  } catch (err) {
+    if (err instanceof InvalidImageError) throw new HttpError(400, 'This image file is damaged or not a valid image', 'INVALID_IMAGE')
+    throw err // storage trouble: a 5xx so the app retries
   }
   const res = await dbQuery<{ id: string }>(
     `INSERT INTO ticket_attachments (ticket_id, file_name, storage_path, mime_type, file_size_bytes, attachment_type, visibility, sha256, provenance)

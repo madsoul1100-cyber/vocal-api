@@ -22,7 +22,7 @@ export type AgentName =
   | 'outreach'
 
 /** Bots of the AI-only flow: their runs also record tokens + cost. */
-const FLOW_AGENTS: ReadonlySet<AgentName> = new Set(['safety', 'reviewer', 'planner', 'advisor', 'tracker'])
+const FLOW_AGENTS: ReadonlySet<AgentName> = new Set(['safety', 'reviewer', 'planner', 'advisor', 'tracker', 'outreach'])
 
 export function llmConfigured(): boolean {
   return !!process.env.OPENROUTER_API_KEY?.trim()

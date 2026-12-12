@@ -105,8 +105,13 @@ export async function sweepEscalations(orgId: string): Promise<Record<string, nu
     if (id) counts[k] = (counts[k] ?? 0) + 1
   }
 
-  const realerted = await realertStaleAiEscalations(orgId)
-  if (realerted) counts.ai_realert = realerted
+  try {
+    const realerted = await realertStaleAiEscalations(orgId)
+    if (realerted) counts.ai_realert = realerted
+  } catch (err) {
+    // A bad alert setting must never stop the SLA, overdue-task and no-reply checks below.
+    console.error('[sweeps] AI re-alert failed:', err instanceof Error ? err.message : err)
+  }
 
   const overdue = await dbQuery<{ id: string; title: string; ticket_id: string | null; owner_name: string | null }>(
     `SELECT t.id, t.title, u.full_name AS owner_name,

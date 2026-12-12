@@ -1,38 +1,47 @@
+/** The file is not a well-formed image of the kind it looks like; the upload is rejected (not a storage error). */
+export class InvalidImageError extends Error {}
+
 /**
  * Remove location and other metadata from a JPEG (EXIF incl. GPS, XMP, IPTC, comments).
  * The orientation tag is kept in a minimal EXIF block so rotated phone photos still display upright.
  * Throws on a file that is not a well-formed JPEG; the caller rejects the upload.
- * shortcut: JPEG only (PNG/HEIC/WebP untouched), add a real image library if those formats matter.
+ * Anything after the end-of-image marker (Motion Photo video, second JPEG with its own GPS) is cut.
  */
 export function stripJpegMetadata(input: Buffer): Buffer {
-  if (input.length < 4 || input[0] !== 0xff || input[1] !== 0xd8) throw new Error('Not a JPEG')
+  if (input.length < 4 || input[0] !== 0xff || input[1] !== 0xd8) throw new InvalidImageError('Not a JPEG')
   const kept: Buffer[] = []
   let orientation: number | null = null
   let i = 2
   let sawScan = false
   while (i + 2 <= input.length) {
-    if (input[i] !== 0xff) throw new Error('Malformed JPEG')
+    if (input[i] !== 0xff) throw new InvalidImageError('Malformed JPEG')
     const marker = input[i + 1]
     if (marker === 0xff) { i++; continue } // fill byte
-    if (marker === 0xda) { kept.push(input.subarray(i)); sawScan = true; break } // start of scan: the rest is image data
+    if (marker === 0xda) {
+      // Start of scan. In entropy-coded data 0xFF is always stuffed (FF00) or a restart marker, so the first FFD9 is the real end.
+      const eoi = input.indexOf(Buffer.from([0xff, 0xd9]), i + 2)
+      kept.push(input.subarray(i, eoi === -1 ? input.length : eoi + 2))
+      sawScan = true
+      break
+    }
     if (marker === 0xd9) { kept.push(input.subarray(i, i + 2)); sawScan = true; break }
     if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { kept.push(input.subarray(i, i + 2)); i += 2; continue }
-    if (i + 4 > input.length) throw new Error('Malformed JPEG')
+    if (i + 4 > input.length) throw new InvalidImageError('Malformed JPEG')
     const len = input.readUInt16BE(i + 2)
-    if (len < 2 || i + 2 + len > input.length) throw new Error('Malformed JPEG')
+    if (len < 2 || i + 2 + len > input.length) throw new InvalidImageError('Malformed JPEG')
     const seg = input.subarray(i, i + 2 + len)
     if (marker === 0xe1) {
       const payload = seg.subarray(4)
       if (payload.subarray(0, 6).toString('latin1') === 'Exif\0\0') orientation = readOrientation(payload.subarray(6))
       // every APP1 (EXIF, XMP) is dropped
-    } else if (marker === 0xed || marker === 0xfe) {
-      // IPTC/Photoshop and comments are dropped
+    } else if (marker === 0xed || marker === 0xfe || (marker >= 0xe3 && marker <= 0xec) || (marker === 0xe2 && seg.subarray(4, 8).toString('latin1') === 'MPF\0')) {
+      // IPTC/Photoshop, comments, APP3-APP12 (vendor data, content credentials) and multi-picture index are dropped; ICC (APP2) and Adobe (APP14) stay
     } else {
       kept.push(seg)
     }
     i += 2 + len
   }
-  if (!sawScan) throw new Error('Malformed JPEG')
+  if (!sawScan) throw new InvalidImageError('Malformed JPEG')
   const parts: Buffer[] = [input.subarray(0, 2)]
   const head = kept[0]
   const afterJfif = head && head[1] === 0xe0 ? 1 : 0 // keep JFIF first, as readers expect

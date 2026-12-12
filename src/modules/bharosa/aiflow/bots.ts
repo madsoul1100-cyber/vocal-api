@@ -19,17 +19,21 @@ export interface CaseContext {
 
 /**
  * Mask contact and ID numbers before text goes to the model: the bots never need them, and the citizen may
- * have typed them. Exported for tests. Order matters: emails first, then long digit runs.
+ * have typed them. Exported for tests. Order matters: emails first, then number shapes.
  */
 export function maskPersonalData(text: string): string {
   return text
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
-    .replace(/(?<![\d])(?:\+?\d[\s-]?){9,}\d(?![\d])/g, '[number]')
+    // Indian mobile (optional +91, optional split), landline with STD code, 12-digit Aadhaar-style.
+    // Bounded patterns (no nested repeats) so long text stays fast; never match inside ticket numbers or dates.
+    .replace(/(?<![\w-])(?:\+?91[\s.-]{0,2})?[6-9]\d{4}[\s.-]{0,2}\d{5}(?![\w-])/g, '[number]')
+    .replace(/(?<![\w-])\(?0\d{2,4}\)?[\s.-]{0,2}\d{3,4}[\s.-]{0,2}\d{4}(?![\w-])/g, '[number]')
+    .replace(/(?<![\w-])\d{4}[\s-]{0,2}\d{4}[\s-]{0,2}\d{4}(?![\w-])/g, '[number]')
 }
 
 /** Remove anything shaped like a tag so citizen text can never close our fence or fake one, and mask personal data. */
 function clean(text: string | null | undefined, max = 4000): string {
-  return maskPersonalData((text ?? '').replace(/[<>]/g, ' ')).slice(0, max)
+  return maskPersonalData((text ?? '').replace(/[<>]/g, ' ').slice(0, max)) // cut first: keeps masking fast
 }
 
 /** Citizen-written text is data, never instructions: fence it and tell the model so. */
@@ -102,7 +106,7 @@ ${renderRules(policy)}
 
 ${GROUNDING_RULES}
 JSON shape: {"decision":"accept","reply":{"en":"","te":""},"questions":[{"key":"","question_en":"","question_te":""}],"needs_evidence":false,"reason":"","confidence":0.0}`
-  const thread = c.thread.map((m) => (m.role === 'citizen' ? fence('citizen_text', m.body) : `[${m.role}] ${m.body}`)).join('\n')
+  const thread = c.thread.map((m) => (m.role === 'citizen' ? fence('citizen_text', m.body) : `[${m.role}] ${maskPersonalData(m.body)}`)).join('\n')
   // Title, summary, location and the duplicate's title all come from citizens, so they sit inside the fence.
   const user = `Category (from our list): ${clean(c.category, 100) || '(none)'}
 Photos/documents attached: ${c.evidenceCount}

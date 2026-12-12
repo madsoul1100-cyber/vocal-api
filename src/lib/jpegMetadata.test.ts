@@ -31,6 +31,20 @@ const jpeg = (...segments: Buffer[]) =>
 describe('stripJpegMetadata', () => {
   const jfif = seg(0xe0, Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0'))
 
+  it('cuts everything after the end-of-image marker (Motion Photo video, second JPEG with GPS)', () => {
+    const trailer = Buffer.concat([Buffer.from('....ftypmp42'), exifWithGps(), Buffer.from('GPSMARK-IN-TRAILER')])
+    const out = stripJpegMetadata(Buffer.concat([jpeg(jfif), trailer]))
+    assert.ok(!out.includes('GPSMARK') && !out.includes('ftypmp42'))
+    assert.ok(out.includes('SCANDATA'))
+    assert.deepEqual([...out.subarray(-2)], [0xff, 0xd9])
+  })
+
+  it('drops vendor segments APP3-APP12 and the multi-picture index but keeps ICC colour data', () => {
+    const out = stripJpegMetadata(jpeg(jfif, seg(0xe2, Buffer.from('MPF\0GPSMARK')), seg(0xeb, Buffer.from('C2PA-LOCATION')), seg(0xe3, Buffer.from('VENDOR-GPS')), seg(0xe2, Buffer.from('ICC_PROFILE\0COLOURS'))))
+    for (const leak of ['GPSMARK', 'C2PA', 'VENDOR-GPS']) assert.ok(!out.includes(leak), `${leak} must be gone`)
+    assert.ok(out.includes('ICC_PROFILE') && out.includes('SCANDATA'))
+  })
+
   it('removes GPS, XMP, IPTC and comments but keeps the image data', () => {
     const input = jpeg(jfif, exifWithGps(), seg(0xe1, Buffer.from('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta GPSMARK/>')), seg(0xed, Buffer.from('IPTC-NAME-RAVI')), seg(0xfe, Buffer.from('comment-PHONE')))
     assert.ok(input.includes('GPSMARK'))

@@ -245,14 +245,16 @@ export async function verifyTicketAttachmentObject(storagePath: string): Promise
 
 /**
  * Citizen photos carry GPS and device data. Re-write the stored JPEG/PNG/WebP without metadata (JPEG orientation kept).
- * Returns the stored size, or null for other formats (HEIC, GIF: left as is). Throws on a malformed image.
+ * Returns the stored size, or null for other formats (HEIC, GIF: left as is). Throws InvalidImageError on a malformed
+ * image and a plain Error on storage failures (callers must not report those as a bad image).
  */
 export async function stripStoredImageMetadata(storagePath: string, mime: string | null): Promise<number | null> {
   const type = (mime ?? '').split(';')[0].trim().toLowerCase()
-  if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) return null
+  if (!type.startsWith('image/')) return null // never read PDFs or videos into memory
   const obj = await readTicketAttachmentObject(storagePath)
   if (!obj) throw new Error('Upload not found in storage')
-  const clean = stripImageMetadata(obj.data, type)!
+  const clean = stripImageMetadata(obj.data) // by the file's own bytes: the app labels HEIC and unknown files image/jpeg
+  if (!clean) return null
   if (!clean.equals(obj.data)) {
     const { key } = parseTicketAttachmentStorageRef(storagePath)
     await s3Client().send(

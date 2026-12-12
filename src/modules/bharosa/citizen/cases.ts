@@ -1,3 +1,4 @@
+import { getBharosaSettings } from '../settings.js'
 import { dbQuery } from '@/lib/db.js'
 import { updateTicketStage } from '@/services/ticketService.js'
 import { signedUrlsFor } from '@/services/attachmentService.js'
@@ -332,7 +333,9 @@ export async function reopenCase(citizen: CitizenRow, ticketId: string, body: Re
 
   // AI-flow cases get two more rounds with the bots before a person is involved.
   const flow = (await dbQuery<{ flow: string }>(`SELECT flow FROM tickets WHERE id = $1`, [t.id])).rows[0]?.flow
-  const aiRetry = flow === 'ai' && t.reopened_count < 2
+  // Not while a support hand-over is still open: the bots skip cases that are with support, so nobody would see it.
+  const withSupport = flow === 'ai' && (await dbQuery(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND dedupe_key LIKE 'aiflow:%' AND status IN ('open','acknowledged') LIMIT 1`, [t.id])).rowCount
+  const aiRetry = flow === 'ai' && t.reopened_count < 2 && !withSupport
   await dbQuery(
     `UPDATE tickets SET reopened_count = reopened_count + 1, needs_triage = $2, closed_at = NULL, outcome = NULL WHERE id = $1`,
     [t.id, !aiRetry],
@@ -343,7 +346,8 @@ export async function reopenCase(citizen: CitizenRow, ticketId: string, body: Re
     visibility: 'citizen', reason, data: { reopened_count: t.reopened_count + 1, ai_retry: aiRetry },
   })
   if (aiRetry) {
-    const id = await postFlowMessage({ orgId: t.organization_id, ticketId: t.id, role: 'citizen', body: reason, language: t.language })
+    const maxChars = (await getBharosaSettings(t.organization_id)).flow.maxMessageChars
+    const id = await postFlowMessage({ orgId: t.organization_id, ticketId: t.id, role: 'citizen', body: reason.slice(0, maxChars), language: t.language })
     await enqueueJob({ type: 'ai_case_review', orgId: t.organization_id, payload: { ticket_id: t.id, message_id: id }, idempotencyKey: `ai_case_review:msg:${id}` })
     return true
   }

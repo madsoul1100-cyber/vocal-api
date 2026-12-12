@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { InvalidImageError } from './jpegMetadata.js'
 import { stripImageMetadata, stripPngMetadata, stripWebpMetadata } from './imageMetadata.js'
 
 const pngChunk = (type: string, data: Buffer) => {
@@ -30,6 +31,9 @@ describe('PNG', () => {
     assert.ok(out.includes('gAMA'))
     assert.ok(!out.includes('tIME'))
   })
+  it('drops content-credential chunks (caBX)', () => {
+    assert.ok(!stripPngMetadata(png(pngChunk('caBX', Buffer.from('C2PA-LOCATION')), pngChunk('IDAT', Buffer.from('PIXELS')))).includes('C2PA'))
+  })
   it('rejects non-PNG and truncated files', () => {
     assert.throws(() => stripPngMetadata(Buffer.from('not a png at all, really not')), /Not a PNG/)
     assert.throws(() => stripPngMetadata(png().subarray(0, 30)), /Malformed/)
@@ -46,9 +50,21 @@ describe('WebP', () => {
     assert.equal(out.readUInt32LE(4), out.length - 8)
     assert.equal(out[12 + 8], 0x10, 'only the unrelated flag remains')
   })
+  it('ignores junk after the declared size instead of failing', () => {
+    const input = Buffer.concat([riff(webpChunk('VP8 ', Buffer.from('PIXELS')), webpChunk('EXIF', Buffer.from('GPSMARK'))), Buffer.from('TRAILING-JUNK-BYTES')])
+    const out = stripWebpMetadata(input)
+    assert.ok(out.includes('PIXELS') && !out.includes('GPSMARK') && !out.includes('JUNK'))
+  })
   it('rejects non-WebP', () => assert.throws(() => stripWebpMetadata(Buffer.from('RIFFxxxxWAVEfmt ......')), /Not a WebP/))
 })
 
 describe('stripImageMetadata', () => {
-  it('leaves unsupported formats alone (null)', () => assert.equal(stripImageMetadata(Buffer.from('x'), 'image/heic'), null))
+  it('leaves unsupported formats alone (null), whatever type the client claimed', () => {
+    const heic = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypheic'), Buffer.alloc(16)])
+    assert.equal(stripImageMetadata(heic), null)
+  })
+  it('picks the parser from the file bytes', () => {
+    assert.ok(!stripImageMetadata(png(pngChunk('tEXt', Buffer.from('GPSMARK'))))!.includes('GPSMARK'))
+    assert.throws(() => stripImageMetadata(Buffer.from([0xff, 0xd8, 1, 2, 3, 4])), InvalidImageError)
+  })
 })

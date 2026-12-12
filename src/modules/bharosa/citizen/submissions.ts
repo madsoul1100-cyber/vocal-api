@@ -9,6 +9,7 @@ import {
 } from '@/services/attachmentService.js'
 import { resolveIssueCategoryId } from '@/services/ticketIntakeAi.js'
 import { tenantApp } from '@/config/tenant.config.js'
+import { InvalidImageError } from '@/lib/jpegMetadata.js'
 import { HttpError, num, str } from '../common.js'
 import { recordCaseEvent } from '../cases/events.js'
 import { enqueueJob } from '../jobs/queue.js'
@@ -223,8 +224,9 @@ export async function completeEvidenceUpload(citizen: CitizenRow, id: string, bo
   let storedSize: number | null = null
   try {
     storedSize = await stripStoredImageMetadata(storage_path, str(body.mime_type, 100))
-  } catch {
-    throw new HttpError(400, 'This image file is damaged or not a valid image', 'INVALID_IMAGE')
+  } catch (err) {
+    if (err instanceof InvalidImageError) throw new HttpError(400, 'This image file is damaged or not a valid image', 'INVALID_IMAGE')
+    throw err // storage trouble: a 5xx so the app retries
   }
   const res = await dbQuery(
     `INSERT INTO submission_evidence (submission_id, file_name, storage_path, mime_type, file_size_bytes, sha256, captured_at, latitude, longitude)
@@ -442,7 +444,12 @@ async function convertSubmission(
     orgId: citizen.organization_id,
     citizenId: citizen.id,
     ticketId,
-    consents: consents.map((c) => ({ type: String(c.type), granted: c.granted === true, text_version: str(c.text_version, 20) ?? 'v1' })),
+    consents: consents
+      .filter((c) => String(c.type) !== 'ai_assistant' || aiFlow) // recorded only when the AI flow actually ran
+      .map((c) => ({
+        type: String(c.type), granted: c.granted === true,
+        text_version: String(c.type) === 'ai_assistant' ? 'ai-v1' : (str(c.text_version, 20) ?? 'v1'),
+      })),
     language: sub.language,
     channel: opts.channel === 'call' ? 'call_verbal' : opts.channel,
     ip,
