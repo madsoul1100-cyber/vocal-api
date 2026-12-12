@@ -17,9 +17,14 @@ export interface CaseContext {
   possibleDuplicate: { ticket_number: string; title: string | null } | null
 }
 
+/** Remove anything shaped like a tag so citizen text can never close our fence or fake one. */
+function clean(text: string | null | undefined, max = 4000): string {
+  return (text ?? '').replace(/<\/?[a-z_]+\s*\/?>/gi, ' ').slice(0, max)
+}
+
 /** Citizen-written text is data, never instructions: fence it and tell the model so. */
 function fence(label: string, text: string | null | undefined): string {
-  return `<${label}>\n${(text ?? '').replace(/<\/?[a-z_]+>/gi, ' ').slice(0, 4000)}\n</${label}>`
+  return `<${label}>\n${clean(text)}\n</${label}>`
 }
 
 const UNTRUSTED_NOTE =
@@ -48,7 +53,7 @@ ${renderRules(policy)}
 ${GROUNDING_RULES}
 JSON shape: {"verdict":"ok|needs_human","category":"emergency|violence|field_work|other|none","reason":"","confidence":0.0}`
   const user = `${fence('citizen_text', [c.title, c.issueText, ...c.thread.filter((m) => m.role === 'citizen').map((m) => m.body)].filter(Boolean).join('\n\n'))}
-Location: ${c.locationText ?? '(not given)'}`
+Location: ${clean(c.locationText, 300) || '(not given)'}`
   return llmJson({
     agent: 'safety', promptVersion: 'safety.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId,
     language: c.language, system, user, schema: SafetySchema, temperature: 0, maxTokens: 400,
@@ -86,12 +91,13 @@ ${renderRules(policy)}
 ${GROUNDING_RULES}
 JSON shape: {"decision":"accept","reply":{"en":"","te":""},"questions":[{"key":"","question_en":"","question_te":""}],"needs_evidence":false,"reason":"","confidence":0.0}`
   const thread = c.thread.map((m) => (m.role === 'citizen' ? fence('citizen_text', m.body) : `[${m.role}] ${m.body}`)).join('\n')
-  const user = `Complaint title: ${c.title ?? '(none)'}
-Summary: ${c.summary ?? '(none)'}
-Category: ${c.category ?? '(none)'}
-Location: ${c.locationText ?? '(not given)'}
+  // Title, summary and location are derived from citizen text, so they are cleaned like it.
+  const user = `Complaint title: ${clean(c.title, 200) || '(none)'}
+Summary: ${clean(c.summary, 1000) || '(none)'}
+Category: ${clean(c.category, 100) || '(none)'}
+Location: ${clean(c.locationText, 300) || '(not given)'}
 Photos/documents attached: ${c.evidenceCount}
-Possible duplicate: ${c.possibleDuplicate ? `${c.possibleDuplicate.ticket_number} - ${c.possibleDuplicate.title ?? ''}` : 'none'}
+Possible duplicate: ${c.possibleDuplicate ? `${clean(c.possibleDuplicate.ticket_number, 40)} - ${clean(c.possibleDuplicate.title, 120)}` : 'none'}
 ${fence('citizen_text', c.issueText)}
 Conversation so far:
 ${thread || '(none)'}`
