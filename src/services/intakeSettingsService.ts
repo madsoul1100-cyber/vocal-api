@@ -10,12 +10,12 @@
  * whether to lazily create the row.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 
 export type IntakeVersion = 'v1' | 'v2'
 
 export async function getIntakeVersion(organizationId: string): Promise<IntakeVersion> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('organization_settings')
     .select('intake_conversation_version')
@@ -32,7 +32,7 @@ export async function setIntakeVersion(
   if (version !== 'v1' && version !== 'v2') {
     return { ok: false, error: `Invalid version: ${version}` }
   }
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   // Upsert by organization_id (unique constraint exists on that column).
   const { error } = await supabase

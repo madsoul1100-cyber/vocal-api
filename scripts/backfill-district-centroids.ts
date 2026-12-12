@@ -5,7 +5,7 @@
  *   ORG_ID=<uuid> npm run backfill:district-centroids
  */
 import '../src/loadEnv.js'
-import { createSupabaseServiceClient } from '../src/lib/supabase.js'
+import { createDbClient } from '../src/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '../src/lib/db.js'
 import { TELANGANA_DISTRICT_CENTROIDS_BY_CODE } from '../src/data/telanganaDistrictCentroids.js'
 import { invalidateTerritoryTreeCache } from '../src/services/territoryService.js'
@@ -36,7 +36,7 @@ async function main() {
       updated += res.rowCount ?? 0
     }
   } else {
-    const supabase = createSupabaseServiceClient()
+    const supabase = createDbClient()
     const { data: levels } = await supabase
       .from('territory_level_definitions')
       .select('id')

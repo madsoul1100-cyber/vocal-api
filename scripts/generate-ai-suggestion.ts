@@ -13,7 +13,7 @@ dotenv.config()
 dotenv.config({ path: '.env.local', override: true })
 
 async function main() {
-  const { createSupabaseServiceClient } = await import('../src/lib/supabase.js')
+  const { createDbClient } = await import('../src/lib/dbClient.js')
   const { generateTicketSuggestions } = await import('../src/services/aiService.js')
   const args = process.argv.slice(2).filter((a) => a !== '--')
   const force = args.includes('--force')
@@ -24,7 +24,7 @@ async function main() {
     process.exit(1)
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: ticket, error: ticketErr } = await supabase
     .from('tickets')

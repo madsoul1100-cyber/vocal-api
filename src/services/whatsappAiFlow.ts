@@ -3,7 +3,7 @@
  * Replaces rigid step-by-step scripts when WHATSAPP_INTAKE_MODE=ai (default).
  */
 
-import type { SupabaseClient } from '@supabase/supabase-js'
+import type { DbClient } from '@/lib/dbClient.js'
 import {
   absorbIntakeSlots,
   extractBareName,
@@ -89,7 +89,7 @@ export interface WhatsAppConversationMeta {
 }
 
 export interface AiFlowContext {
-  supabase: SupabaseClient
+  supabase: DbClient
   organizationId: string
   conversationId: string
   citizenId: string

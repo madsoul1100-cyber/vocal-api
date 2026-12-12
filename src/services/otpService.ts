@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { deliverStaffOtp, getOtpDeliveryStatus } from '@/lib/otp/delivery.js'
 import { exposeDevOtpInApi, otpTtlMinutes } from '@/lib/otp/config.js'
 import type { OtpPurpose } from '@/lib/otp/types.js'
@@ -94,7 +94,7 @@ async function findStaffUserByPhone(
   normalizedPhone: string,
   phoneRaw: string,
 ): Promise<Record<string, unknown> | null> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: exact } = await supabase
     .from('users')
@@ -138,7 +138,7 @@ async function lookupStaffUserForOtp(ident: OtpStaffIdentifier): Promise<StaffOt
   if (!parsed.ok) return parsed
 
   const { emailRaw, phoneRaw, normalizedEmail, normalizedPhone } = parsed
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   if (normalizedEmail && normalizedPhone) {
     const { data: user } = await supabase
@@ -280,7 +280,7 @@ export async function requestStaffOtp(args: {
     return { ok: false, error: parsedIdent.error, status: parsedIdent.status }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const userId = user.id as string
   const accountEmail = typeof user.email === 'string' ? normalizeEmail(user.email) : ''
   const accountPhoneRaw = typeof user.phone === 'string' ? user.phone.trim() : ''
@@ -393,7 +393,7 @@ export async function verifyStaffOtp(args: {
     return { ok: false, error: 'Invalid verification code', status: 400 }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const userId = user.id as string
 
   const { data: row } = await supabase

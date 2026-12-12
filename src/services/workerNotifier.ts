@@ -13,7 +13,7 @@
  * Never throws — all functions are fire-and-forget safe.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { sendWorkerMessage } from './workerTelegramService'
 import type { InlineKeyboardMarkup } from './workerTelegramService'
 import { tenantApp } from '@/config/tenant.config.js'
@@ -40,7 +40,7 @@ function updateKeyboard(ticketId: string): InlineKeyboardMarkup {
 // ── Resolve a worker's Telegram chat_id ───────────────────────────────────
 
 async function getWorkerChatId(workerId: string): Promise<number | null> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('users')
     .select('metadata_json')
@@ -58,7 +58,7 @@ export async function linkWorkerTelegram(
   chatId: number,
 ): Promise<{ ok: boolean; reason?: string }> {
   try {
-    const supabase = createSupabaseServiceClient()
+    const supabase = createDbClient()
 
     const { data: user } = await supabase
       .from('users')
@@ -94,7 +94,7 @@ export async function notifyWorkerOfAssignment(
     const chatId = await getWorkerChatId(workerId)
     if (!chatId) return
 
-    const supabase = createSupabaseServiceClient()
+    const supabase = createDbClient()
     const { data: ticket } = await supabase
       .from('tickets')
       .select('ticket_number, original_issue_text, location_text, severity, expires_at')
@@ -152,7 +152,7 @@ export async function notifyWorkerOfDirectAssignment(
     const chatId = await getWorkerChatId(workerId)
     if (!chatId) return
 
-    const supabase = createSupabaseServiceClient()
+    const supabase = createDbClient()
     const { data: ticket } = await supabase
       .from('tickets')
       .select('ticket_number, original_issue_text, location_text, severity')
@@ -214,7 +214,7 @@ export async function sendWorkerDailyReminders(organizationId: string): Promise<
   let skipped = 0
 
   try {
-    const supabase = createSupabaseServiceClient()
+    const supabase = createDbClient()
 
     // All active ground workers in this org.
     const { data: workers } = await supabase
@@ -267,7 +267,7 @@ export async function workerAcceptViaBot(
   chatId: number,
 ): Promise<void> {
   try {
-    const supabase = createSupabaseServiceClient()
+    const supabase = createDbClient()
 
     // Look up worker by chat_id in metadata_json.
     // Supabase doesn't support JSON path filtering on all plans, so we fetch all
@@ -398,7 +398,7 @@ export async function workerRejectViaBot(
   chatId: number,
 ): Promise<void> {
   try {
-    const supabase = createSupabaseServiceClient()
+    const supabase = createDbClient()
 
     const { data: workers } = await supabase
       .from('users')

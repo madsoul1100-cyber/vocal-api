@@ -5,7 +5,7 @@
  * All writes go through here so audit logging and validation are centralized.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { buildTriageCompletePatch } from '@/services/ticketTriageService.js'
 
 export function coerceTruthyFlag(value: unknown): boolean {
@@ -46,7 +46,7 @@ export interface TicketCreationResult {
 }
 
 export async function createTicket(input: CreateTicketInput): Promise<TicketCreationResult> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   // Get org slug for ticket number
   const { data: org } = await supabase
@@ -178,7 +178,7 @@ export async function updateTicketStage(
   changeReason: string,
   isSystemAction = false,
 ) {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   // Get current state for history
   const { data: current } = await supabase
@@ -239,7 +239,7 @@ export async function addTicketNote(
   noteType: 'general' | 'worker_update' | 'escalation' | 'system' | 'closure',
   isInternal = true,
 ) {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: ticket } = await supabase
     .from('tickets')
@@ -282,7 +282,7 @@ export async function applyCriticalSeveritySideEffects(
 ): Promise<void> {
   if (severity !== 'critical') return
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: ticket } = await supabase
     .from('tickets')
     .select('id, organization_id, stage, sub_status')

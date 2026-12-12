@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { requireAuth } from '@/middleware/requireAuth.js'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import {
   getIntakeVersion,
   setIntakeVersion,
@@ -52,7 +52,7 @@ router.post('/', requireAuth, async (req, res) => {
     return
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   await supabase.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'intake_version_changed',

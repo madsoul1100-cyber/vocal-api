@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import {
   buildDashboardWebMeta,
@@ -229,7 +229,7 @@ async function aggregateCategoryCountsSupabase(
     return []
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: categories } = await supabase
     .from('issue_categories')
     .select('id, name, level, parent_id')

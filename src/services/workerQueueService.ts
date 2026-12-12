@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import {
   categoryNameFromOfferCategory,
@@ -253,7 +253,7 @@ async function getWorkerAssignmentsPg(workerId: string): Promise<WorkerAssignmen
 }
 
 async function getWorkerAssignmentsSupabase(workerId: string): Promise<WorkerAssignmentsPayload> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const nowISO = new Date().toISOString()
 
   const { data: offeredRaw } = await supabase
@@ -379,7 +379,7 @@ export async function getCurrentWorkerOffer(workerId: string): Promise<WorkerCur
     return rowToCurrentOffer(row)
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('ticket_assignments')
     .select(

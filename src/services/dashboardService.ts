@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import type { TicketStage } from '@/types/database.js'
 
@@ -235,7 +235,7 @@ async function getDashboardStatsPg(orgId: string): Promise<DashboardStats> {
 }
 
 async function getDashboardStatsSupabase(orgId: string): Promise<DashboardStats> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
   const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
   const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()

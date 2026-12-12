@@ -5,7 +5,7 @@
  *   ORG_ID=<uuid> npm run audit:territories
  */
 import '../src/loadEnv.js'
-import { createSupabaseServiceClient } from '../src/lib/supabase.js'
+import { createDbClient } from '../src/lib/dbClient.js'
 import { loadOrgTerritoryRowsCached } from '../src/services/territoryService.js'
 
 const ORG_ID = process.env.ORG_ID?.trim()
@@ -99,7 +99,7 @@ async function main() {
     }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { count: workerTerritoryLinks } = await supabase
     .from('user_territories')
     .select('id', { count: 'exact', head: true })

@@ -23,7 +23,7 @@ import '../src/loadEnv.js'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createSupabaseServiceClient } from '../src/lib/supabase.js'
+import { createDbClient } from '../src/lib/dbClient.js'
 import {
   invalidateTerritoryTreeCache,
   repairTelanganaDistrictParents,
@@ -75,7 +75,7 @@ if (!Array.isArray(doc.territories) || !Array.isArray(doc.levels)) {
 }
 
 async function main() {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   // 1. Verify the org exists.
   const { data: org, error: orgErr } = await supabase

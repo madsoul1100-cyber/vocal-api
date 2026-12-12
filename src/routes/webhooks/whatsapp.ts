@@ -1,5 +1,5 @@
 import express, { Router } from 'express'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import {
   parseWhatsAppUserId,
   twilioParamsFromBody,
@@ -103,7 +103,7 @@ router.post('/', async (req, res) => {
   }
 
   const t0 = Date.now()
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const channelUserId = parseWhatsAppUserId(body.From)
   const rawText = body.Body?.trim() || null
   const messageType = detectMessageType(body)

@@ -22,7 +22,7 @@
  *   metadata_json { draft: { issue_text, media[], location, intent } }
  */
 
-import type { SupabaseClient } from '@supabase/supabase-js'
+import type { DbClient } from '@/lib/dbClient.js'
 import {
   BOT,
   KB,
@@ -74,7 +74,7 @@ export interface IncomingMessage {
 }
 
 export interface FlowContext {
-  supabase: SupabaseClient
+  supabase: DbClient
   organizationId: string
   conversationId: string
   citizenId: string

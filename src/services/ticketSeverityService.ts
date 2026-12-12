@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isValidTicketSeverity } from '@/lib/severity.js'
 import { AI_SUGGESTION_ALLOWED_ROLES, canAccessAiSuggestions } from '@/services/aiSuggestionService.js'
 import { applyCriticalSeveritySideEffects } from '@/services/ticketService.js'
@@ -38,7 +38,7 @@ export async function updateTicketSeverity(
     }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: ticket, error: ticketErr } = await supabase
     .from('tickets')
     .select('id, organization_id, severity, critical_flag, stage, sub_status')

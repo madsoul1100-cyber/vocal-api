@@ -7,7 +7,6 @@ import {
   SQL_WORKERS_WITH_TERRITORIES,
   sqlForUserWithRelations,
 } from '@/lib/postgresCompat/embedSql.js'
-import { LocalStorageApi } from '@/lib/postgresCompat/storage.js'
 
 type Filter =
   | { kind: 'eq'; col: string; val: unknown }
@@ -601,12 +600,6 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
 }
 
 export class PostgresClient {
-  private readonly storageApi = new LocalStorageApi()
-
-  storage = {
-    from: (bucket: string) => this.storageApi.from(bucket),
-  }
-
   from(table: string): PostgresTableQuery<Record<string, unknown>> {
     return new PostgresTableQuery(table, 'select')
   }

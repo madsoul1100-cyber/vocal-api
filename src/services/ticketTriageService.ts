@@ -4,7 +4,7 @@
  * so territory workers receive tickets immediately while CS triage can continue in parallel.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import type { TicketSubStatus } from '@/types/database.js'
 
 export const TRIAGE_REQUIRED_ERROR = 'triage_required'
@@ -43,7 +43,7 @@ export async function assertTicketReadyForWorkerAssignment(
   | { ok: true; needs_triage: false }
   | { ok: false; error: typeof TRIAGE_REQUIRED_ERROR }
 > {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: ticket } = await supabase
     .from('tickets')
     .select('needs_triage')

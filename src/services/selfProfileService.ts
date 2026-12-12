@@ -5,7 +5,7 @@
  * manager-only). The target user is ALWAYS the authenticated user; ids are never
  * taken from the request body. Phone / email / role / active are not editable here.
  */
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { STAFF_PROFILE_IMAGE_MAX_BYTES as PROFILE_PHOTO_MAX_BYTES } from '@/types/staffDocuments.js'
 import { isDefaultStaffProfilePath } from '@/constants/staffProfileDefaults.js'
 import { formatUserResponse } from '@/services/authService.js'
@@ -69,7 +69,7 @@ async function writeAudit(
   newValue: Record<string, unknown>,
 ): Promise<void> {
   try {
-    const { error } = await createSupabaseServiceClient().from('audit_logs').insert({
+    const { error } = await createDbClient().from('audit_logs').insert({
       organization_id: user.organization_id,
       event_type: eventType,
       entity_type: 'user',
@@ -94,7 +94,7 @@ export async function updateOwnFullName(
   const parsed = parseSelfProfilePatch(body)
   if (!parsed.ok) return { ok: false, status: 400, error: parsed.error }
 
-  const { error } = await createSupabaseServiceClient()
+  const { error } = await createDbClient()
     .from('users')
     .update({
       full_name: parsed.value.full_name,
@@ -162,7 +162,7 @@ async function removeReplacedPhoto(user: SelfUser, newPath: string): Promise<voi
   if (isDefaultStaffProfilePath(old)) return
   if (!isSafeOwnPhotoPath(old, user.organization_id)) return
   try {
-    const { data: others } = await createSupabaseServiceClient()
+    const { data: others } = await createDbClient()
       .from('users')
       .select('id')
       .eq('image_url', old)
@@ -199,7 +199,7 @@ export async function completeOwnPhotoUpload(
   }
 
   // Do not let one user adopt a photo that already belongs to someone else.
-  const { data: owners, error: ownerErr } = await createSupabaseServiceClient()
+  const { data: owners, error: ownerErr } = await createDbClient()
     .from('users')
     .select('id')
     .eq('image_url', storage_path)
@@ -237,7 +237,7 @@ export async function completeOwnPhotoUpload(
     }
   }
 
-  const { error } = await createSupabaseServiceClient()
+  const { error } = await createDbClient()
     .from('users')
     .update({ image_url: storage_path, updated_at: new Date().toISOString() })
     .eq('id', user.id)

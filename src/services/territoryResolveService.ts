@@ -5,7 +5,7 @@
  * Wrong map is worse than null — low confidence or district conflict → no territory_id.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isLikelyCoordinateOnlyText, isValidLatitude, isValidLongitude } from '@/lib/geo.js'
 import { loadOrgTerritoryRowsCached } from '@/services/territoryService.js'
 import {
@@ -237,7 +237,7 @@ export async function resolveAndApplyTicketTerritory(args: {
   longitude?: number | null
   force?: boolean
 }): Promise<TerritoryMatchResult & { applied: boolean }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: ticket } = await supabase
     .from('tickets')
     .select('territory_id, location_text, original_issue_text, latitude, longitude')

@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 
 export const REPORTS_BLOCKED_ROLES = ['ground_worker', 'media_volunteer', 'legal_support']
@@ -74,7 +74,7 @@ async function getReportsSummaryPg(orgId: string): Promise<ReportsSummary> {
 }
 
 async function getReportsSummarySupabase(orgId: string): Promise<ReportsSummary> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const [totalRes, openRes, closedRes, criticalRes, stageDist, topCategories] = await Promise.all([
     supabase.from('tickets').select('id', { count: 'exact', head: true }).eq('organization_id', orgId),

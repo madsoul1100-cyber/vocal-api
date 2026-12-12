@@ -2,7 +2,7 @@
  * Attachment Service
  * ==================
  *
- * Owns the lifecycle of ticket_attachments in our Supabase Storage bucket.
+ * Owns the lifecycle of ticket_attachments in our S3 bucket.
  * Replaces the old `telegram:<file_id>` pointer pattern with real,
  * fetchable storage paths.
  *
@@ -26,9 +26,6 @@
 import { PutObjectCommand, S3Client, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { buildAwsClientConfig, toPublicPresignedUrl } from '@/lib/awsClientConfig.js'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
-import { isPostgresMode } from '@/lib/db.js'
-import { resolveExistingLocalObjectPath } from '@/lib/postgresCompat/storage.js'
 import crypto from 'node:crypto'
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN ?? ''
@@ -36,8 +33,6 @@ const TELEGRAM_API_BASE  = 'https://api.telegram.org'
 const TWILIO_ACCOUNT_SID = process.env.TWILIO_ACCOUNT_SID ?? ''
 const TWILIO_AUTH_TOKEN  = process.env.TWILIO_AUTH_TOKEN ?? ''
 const TWILIO_DOWNLOAD_TIMEOUT_MS = 20_000
-
-export const BUCKET_NAME = 'ticket-attachments'
 
 // Per Telegram Bot API: a downloaded file URL is valid for ~60 minutes,
 // then the bot must call getFile again. We don't cache these — every
@@ -80,18 +75,18 @@ function s3Client(): S3Client {
   return new S3Client(buildAwsClientConfig(process.env.AWS_REGION))
 }
 
-/** DB value: `s3:<key>` when using AWS, else plain object key for Supabase/local. */
+/** DB value: `s3:<key>`. */
 export function ticketAttachmentStorageRef(objectKey: string): string {
-  return isS3Configured() ? `s3:${objectKey}` : objectKey
+  return `s3:${objectKey}`
 }
 
+/** Bare keys (older rows without the `s3:` prefix) are S3 keys too. */
 export function parseTicketAttachmentStorageRef(ref: string): {
-  backend: 's3' | 'supabase'
+  backend: 's3'
   key: string
 } {
   const trimmed = ref.trim()
-  if (trimmed.startsWith('s3:')) return { backend: 's3', key: trimmed.slice(3) }
-  return { backend: 'supabase', key: trimmed }
+  return { backend: 's3', key: trimmed.startsWith('s3:') ? trimmed.slice(3) : trimmed }
 }
 
 export function isAllowedTicketUploadMime(mime: string): boolean {
@@ -140,13 +135,8 @@ export function isValidTicketAttachmentStoragePath(
   )
 }
 
-export function ticketAttachmentStorageBackend(): 's3' | 'supabase' {
-  return isS3Configured() ? 's3' : 'supabase'
-}
-
-/** RDS/local disk mode without S3 — previews are served via vocal-api media routes. */
-export function usesLocalTicketAttachmentFiles(): boolean {
-  return isPostgresMode() && !isS3Configured()
+export function ticketAttachmentStorageBackend(): 's3' {
+  return 's3'
 }
 
 /** Path relative to `/v2` mount — e.g. `${VITE_API_BASE_URL}${path}` → `http://localhost:3001/v2/tickets/.../media`. */
@@ -158,74 +148,20 @@ export async function readTicketAttachmentObject(
   storagePath: string,
 ): Promise<{ data: Buffer; contentType: string } | null> {
   if (storagePath.startsWith('telegram:') || storagePath.startsWith('twilio:')) return null
+  if (!isS3Configured()) return null
 
-  const { backend, key } = parseTicketAttachmentStorageRef(storagePath)
-
-  if (backend === 's3') {
-    if (!isS3Configured()) return null
-    try {
-      const res = await s3Client().send(
-        new GetObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
-      )
-      const body = res.Body
-      if (!body) return null
-      const bytes = await body.transformToByteArray()
-      return {
-        data: Buffer.from(bytes),
-        contentType: res.ContentType ?? 'application/octet-stream',
-      }
-    } catch {
-      return null
-    }
-  }
-
-  if (isS3Configured()) {
-    try {
-      await s3Client().send(
-        new HeadObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
-      )
-      const res = await s3Client().send(
-        new GetObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
-      )
-      const body = res.Body
-      if (!body) return null
-      const bytes = await body.transformToByteArray()
-      return {
-        data: Buffer.from(bytes),
-        contentType: res.ContentType ?? 'application/octet-stream',
-      }
-    } catch {
-      /* fall through to local / supabase */
-    }
-  }
-
-  const localFull = await resolveExistingLocalObjectPath(BUCKET_NAME, key)
-  if (localFull) {
-    const fs = await import('node:fs/promises')
-    const data = await fs.readFile(localFull)
-    const ext = key.split('.').pop()?.toLowerCase() ?? ''
-    const mimeByExt: Record<string, string> = {
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      png: 'image/png',
-      webp: 'image/webp',
-      gif: 'image/gif',
-      mp4: 'video/mp4',
-      mov: 'video/quicktime',
-      ogg: 'audio/ogg',
-      mp3: 'audio/mpeg',
-      m4a: 'audio/mp4',
-      pdf: 'application/pdf',
-    }
-    return { data, contentType: mimeByExt[ext] ?? 'application/octet-stream' }
-  }
-
+  const { key } = parseTicketAttachmentStorageRef(storagePath)
   try {
-    const supabase = createSupabaseServiceClient()
-    const { data, error } = await supabase.storage.from(BUCKET_NAME).download(key)
-    if (error || !data) return null
-    const buf = Buffer.from(await data.arrayBuffer())
-    return { data: buf, contentType: data.type || 'application/octet-stream' }
+    const res = await s3Client().send(
+      new GetObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
+    )
+    const body = res.Body
+    if (!body) return null
+    const bytes = await body.transformToByteArray()
+    return {
+      data: Buffer.from(bytes),
+      contentType: res.ContentType ?? 'application/octet-stream',
+    }
   } catch {
     return null
   }
@@ -243,8 +179,8 @@ export interface TicketAttachmentUploadUrlResult {
 }
 
 /**
- * Issue a presigned URL so the browser uploads directly to S3 or Supabase Storage.
- * Requires S3 env vars when DATABASE_URL is set (local disk cannot accept browser PUT).
+ * Issue a presigned URL so the browser uploads directly to S3.
+ * Requires AWS_S3_BUCKET and AWS_REGION.
  */
 export async function createTicketAttachmentUploadUrl(args: {
   org_id: string
@@ -259,85 +195,53 @@ export async function createTicketAttachmentUploadUrl(args: {
     return { error: sizeCheck.error }
   }
 
-  if (isPostgresMode() && !isS3Configured()) {
+  if (!isS3Configured()) {
     return {
       error:
-        'Direct upload requires AWS_S3_BUCKET and AWS_REGION when using DATABASE_URL. Configure S3 or use POST .../attachments multipart.',
+        'Direct upload requires AWS_S3_BUCKET and AWS_REGION. Configure S3 or use POST .../attachments multipart.',
     }
   }
 
   const objectKey = buildPath({ org_id: args.org_id, ticket_id: args.ticket_id, mime })
   const storage_path = ticketAttachmentStorageRef(objectKey)
 
-  if (isS3Configured()) {
-    try {
-      const upload_url = toPublicPresignedUrl(
-        await getSignedUrl(
-          s3Client(),
-          new PutObjectCommand({
-            Bucket: process.env.AWS_S3_BUCKET!,
-            Key: objectKey,
-            ContentType: mime,
-            ContentLength: args.file_size_bytes,
-          }),
-          { expiresIn: TICKET_UPLOAD_URL_TTL_SECONDS },
-        ),
-      )
-      return {
-        upload_url,
-        storage_path,
-        method: 'PUT',
-        headers: { 'Content-Type': mime },
-        expires_in: TICKET_UPLOAD_URL_TTL_SECONDS,
-        cors_required: true,
-        cors_setup_doc: 'docs/s3-cors-ticket-attachments.example.json',
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Presigned upload URL failed'
-      return { error: msg }
+  try {
+    const upload_url = toPublicPresignedUrl(
+      await getSignedUrl(
+        s3Client(),
+        new PutObjectCommand({
+          Bucket: process.env.AWS_S3_BUCKET!,
+          Key: objectKey,
+          ContentType: mime,
+          ContentLength: args.file_size_bytes,
+        }),
+        { expiresIn: TICKET_UPLOAD_URL_TTL_SECONDS },
+      ),
+    )
+    return {
+      upload_url,
+      storage_path,
+      method: 'PUT',
+      headers: { 'Content-Type': mime },
+      expires_in: TICKET_UPLOAD_URL_TTL_SECONDS,
+      cors_required: true,
+      cors_setup_doc: 'docs/s3-cors-ticket-attachments.example.json',
     }
-  }
-
-  const supabase = createSupabaseServiceClient()
-  const { data, error } = await supabase.storage
-    .from(BUCKET_NAME)
-    .createSignedUploadUrl(objectKey, { upsert: false })
-
-  if (error || !data?.signedUrl) {
-    return { error: error?.message ?? 'Presigned upload URL failed' }
-  }
-
-  return {
-    upload_url: data.signedUrl,
-    storage_path,
-    method: 'PUT',
-    headers: { 'Content-Type': mime },
-    expires_in: TICKET_UPLOAD_URL_TTL_SECONDS,
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Presigned upload URL failed'
+    return { error: msg }
   }
 }
 
 /** Confirm the object exists before inserting ticket_attachments. */
 export async function verifyTicketAttachmentObject(storagePath: string): Promise<boolean> {
   if (storagePath.startsWith('telegram:') || storagePath.startsWith('twilio:')) return false
+  if (!isS3Configured()) return false
 
-  const { backend, key } = parseTicketAttachmentStorageRef(storagePath)
-
-  if (backend === 's3') {
-    if (!isS3Configured()) return false
-    try {
-      await s3Client().send(
-        new HeadObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
-      )
-      return true
-    } catch {
-      return false
-    }
-  }
-
+  const { key } = parseTicketAttachmentStorageRef(storagePath)
   try {
-    const supabase = createSupabaseServiceClient()
-    const { data, error } = await supabase.storage.from(BUCKET_NAME).download(key)
-    return !error && !!data
+    await s3Client().send(new HeadObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }))
+    return true
   } catch {
     return false
   }
@@ -352,7 +256,7 @@ export interface StoredAttachment {
   telegram_file_id: string
 }
 
-/** Write ticket attachment bytes to S3 (when configured) or local disk / Supabase. */
+/** Write ticket attachment bytes to S3. */
 export async function storeTicketAttachmentBuffer(args: {
   buffer: Buffer
   org_id: string
@@ -362,43 +266,21 @@ export async function storeTicketAttachmentBuffer(args: {
 }): Promise<StoredAttachment | null> {
   const objectKey = buildPath({ org_id: args.org_id, ticket_id: args.ticket_id, mime: args.mime })
 
-  if (isS3Configured()) {
-    try {
-      await s3Client().send(
-        new PutObjectCommand({
-          Bucket: process.env.AWS_S3_BUCKET!,
-          Key: objectKey,
-          Body: args.buffer,
-          ContentType: args.mime,
-        }),
-      )
-      return {
-        storage_path: ticketAttachmentStorageRef(objectKey),
-        mime_type: args.mime,
-        size_bytes: args.buffer.length,
-        attachment_type: attachmentTypeFromMime(args.mime),
-        telegram_file_id: args.source_id ?? '',
-      }
-    } catch (err) {
-      console.error(
-        '[attachmentService] S3 upload failed',
-        JSON.stringify({ key: objectKey, error: err instanceof Error ? err.message : String(err) }),
-      )
-      return null
-    }
+  if (!isS3Configured()) {
+    console.error('[attachmentService] S3 is not configured; cannot store attachment')
+    return null
   }
-
   try {
-    const supabase = createSupabaseServiceClient()
-    const { error: upErr } = await supabase.storage
-      .from(BUCKET_NAME)
-      .upload(objectKey, args.buffer, { contentType: args.mime, upsert: false })
-    if (upErr) {
-      console.error('[attachmentService] storage upload failed', JSON.stringify({ key: objectKey, error: upErr.message }))
-      return null
-    }
+    await s3Client().send(
+      new PutObjectCommand({
+        Bucket: process.env.AWS_S3_BUCKET!,
+        Key: objectKey,
+        Body: args.buffer,
+        ContentType: args.mime,
+      }),
+    )
     return {
-      storage_path: objectKey,
+      storage_path: ticketAttachmentStorageRef(objectKey),
       mime_type: args.mime,
       size_bytes: args.buffer.length,
       attachment_type: attachmentTypeFromMime(args.mime),
@@ -406,7 +288,7 @@ export async function storeTicketAttachmentBuffer(args: {
     }
   } catch (err) {
     console.error(
-      '[attachmentService] storage upload exception',
+      '[attachmentService] S3 upload failed',
       JSON.stringify({ key: objectKey, error: err instanceof Error ? err.message : String(err) }),
     )
     return null
@@ -494,7 +376,7 @@ function buildPath(args: { org_id: string; ticket_id: string; mime: string | nul
   return `org/${args.org_id}/ticket/${args.ticket_id}/${uuid}.${extFromMime(args.mime)}`
 }
 
-// ─── Telegram → Supabase ─────────────────────────────────────────────────────
+// ─── Telegram → S3 ───────────────────────────────────────────────────────────
 
 interface TelegramGetFileResult {
   ok: boolean
@@ -717,24 +599,14 @@ export async function uploadWorkerAttachment(args: {
 
 // ─── Signed URL for previews ─────────────────────────────────────────────────
 
-/**
- * Resolves a browser-loadable preview URL: S3/Supabase signed GET, or the
- * vocal-api media route when the file lives on local disk (RDS without S3).
- */
+/** Resolves a browser-loadable preview URL (S3 signed GET), or null. */
 export async function resolveTicketAttachmentPreviewUrl(
-  ticketId: string,
-  attachmentId: string,
+  _ticketId: string,
+  _attachmentId: string,
   storagePath: string,
 ): Promise<string | null> {
   if (storagePath.startsWith('telegram:') || storagePath.startsWith('twilio:')) return null
-
-  const signed = await signedUrlFor(storagePath)
-  if (signed) return signed
-
-  const { key } = parseTicketAttachmentStorageRef(storagePath)
-  const onDisk = await resolveExistingLocalObjectPath(BUCKET_NAME, key)
-  if (onDisk) return ticketAttachmentMediaPath(ticketId, attachmentId)
-  return null
+  return signedUrlFor(storagePath)
 }
 
 /**
@@ -763,39 +635,8 @@ async function tryS3PresignedGetUrl(objectKey: string): Promise<string | null> {
 export async function signedUrlFor(storagePath: string | null | undefined): Promise<string | null> {
   if (!storagePath) return null
   if (storagePath.startsWith('telegram:') || storagePath.startsWith('twilio:')) return null
-
-  const { backend, key } = parseTicketAttachmentStorageRef(storagePath)
-
-  // Prefer S3 when configured (DB paths may omit `s3:` prefix from older rows).
-  if (backend === 's3' || isS3Configured()) {
-    const s3Url = await tryS3PresignedGetUrl(key)
-    if (s3Url) return s3Url
-    if (backend === 's3') return null
-  }
-
-  if (usesLocalTicketAttachmentFiles()) {
-    return null
-  }
-
-  try {
-    const supabase = createSupabaseServiceClient()
-    const { data, error } = await supabase.storage
-      .from(BUCKET_NAME)
-      .createSignedUrl(key, SIGNED_URL_TTL_SECONDS)
-    if (error || !data?.signedUrl) {
-      console.warn('[attachmentService] signed URL failed for', key, error?.message)
-      return null
-    }
-    const url = data.signedUrl
-    if (url.startsWith('file://')) {
-      console.warn('[attachmentService] refusing file:// preview URL for', key)
-      return null
-    }
-    return url
-  } catch (err) {
-    console.warn('[attachmentService] signed URL exception:', err instanceof Error ? err.message : err)
-    return null
-  }
+  const { key } = parseTicketAttachmentStorageRef(storagePath)
+  return tryS3PresignedGetUrl(key)
 }
 
 /**

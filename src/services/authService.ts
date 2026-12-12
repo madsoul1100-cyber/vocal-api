@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs'
 import jwt from 'jsonwebtoken'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 
 const BCRYPT_ROUNDS = 12
 const JWT_SECRET = process.env.JWT_SECRET ?? ''
@@ -99,7 +99,7 @@ function classifyLoginLookupError(message: string): {
 }
 
 export async function loginWithEmailPassword(email: string, password: string) {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const normalized = email.trim().toLowerCase()
 
   const { data: user, error } = await supabase
@@ -173,7 +173,7 @@ export async function issueTokenForUser(user: Record<string, unknown>) {
     role: roleName,
   })
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   await supabase
     .from('users')
     .update({ last_login_at: new Date().toISOString() })
@@ -187,7 +187,7 @@ export async function setPasswordForUser(userId: string, password: string) {
     return { ok: false as const, status: 400, error: 'password must be at least 8 characters' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const password_hash = await hashPassword(password)
   const { data: user, error } = await supabase
     .from('users')

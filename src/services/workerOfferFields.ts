@@ -2,7 +2,7 @@
  * Shared fields for worker assignment offers (current-offer + offered bucket).
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 
 export type WorkerOfferCategorySource = 'confirmed' | 'ai_suggestion'
@@ -43,7 +43,7 @@ export async function loadAiSuggestedCategoryLabels(
     return map
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('ai_ticket_suggestions')
     .select('ticket_id, suggested_category, created_at')

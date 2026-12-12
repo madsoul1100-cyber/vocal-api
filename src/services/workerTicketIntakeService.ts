@@ -10,7 +10,7 @@
  * except super_admin intake which skips CS triage (ready for assignment).
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { canCreateWorkerIntakeTicket } from '@/lib/roleHierarchy.js'
 import { uploadWorkerAttachment, validateTicketUploadSize } from '@/services/attachmentService.js'
 import { resolveCitizenForWorkerIntake, normalizeCitizenPhoneE164 } from '@/services/citizenService.js'
@@ -269,7 +269,7 @@ export function parseWorkerFileTicketBody(body: Record<string, unknown>): {
 }
 
 async function loadWorkerTerritoryIds(userId: string): Promise<string[]> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('user_territories')
     .select('territory_id, is_primary')
@@ -298,7 +298,7 @@ async function resolveTerritoryId(
   const privileged = !!roleName && PRIVILEGED_INTAKE_ROLES.has(roleName)
 
   if (requestedTerritoryId) {
-    const supabase = createSupabaseServiceClient()
+    const supabase = createDbClient()
     const { data: territory } = await supabase
       .from('territories')
       .select('id')
@@ -375,7 +375,7 @@ async function uploadIntakeAttachments(
   ticketId: string,
   files: Array<{ buffer: Buffer; originalname: string; mimetype: string }>,
 ): Promise<number> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   let attachmentCount = 0
 
   for (const file of files) {
@@ -461,7 +461,7 @@ async function runWorkerIntakeCore(
     return { ok: false, status: 500, error: created.error ?? 'Ticket creation failed' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const nowIso = new Date().toISOString()
   await supabase
     .from('tickets')

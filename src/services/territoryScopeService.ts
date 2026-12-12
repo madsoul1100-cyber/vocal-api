@@ -2,7 +2,7 @@
  * District-leader territory scoping for cascade pickers (Workers + Dashboard filters).
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import {
   getTerritoryDescendantIds,
@@ -31,7 +31,7 @@ export async function loadUserTerritoryScopeIds(
     )
     assigned = res.rows.map((r) => r.territory_id)
   } else {
-    const supabase = createSupabaseServiceClient()
+    const supabase = createDbClient()
     const { data } = await supabase
       .from('user_territories')
       .select('territory_id, users!inner(organization_id)')

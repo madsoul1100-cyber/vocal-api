@@ -1,11 +1,11 @@
 import dotenv from 'dotenv'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 
 dotenv.config()
 dotenv.config({ path: '.env.local', override: true })
 
 async function main() {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data, error } = await supabase
     .from('users')
     .select('*, roles(*), organizations(name)')

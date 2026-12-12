@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import {
   generateAmplifyContent,
@@ -80,7 +80,7 @@ async function loadAmplifySessionTicketAccess(
     return res.rows[0] ?? null
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('amplify_sessions')
     .select('tickets(id, owner_user_id)')
@@ -213,7 +213,7 @@ async function loadWorkerAmplifyTicketIds(
   orgId: string,
   workerUserId: string,
 ): Promise<string[]> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const ids = new Set<string>()
 
   const { data: owned } = await supabase
@@ -244,7 +244,7 @@ async function listAmplifySessionsSupabase(
   orgId: string,
   workerUserId: string | null,
 ): Promise<{ sessions: AmplifySessionListItem[]; count: number }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   if (workerUserId) {
     const ticketIds = await loadWorkerAmplifyTicketIds(orgId, workerUserId)
@@ -403,7 +403,7 @@ async function getAmplifySessionSupabase(
   orgId: string,
   sessionId: string,
 ): Promise<AmplifySessionDetail | null> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: session } = await supabase
     .from('amplify_sessions')
@@ -467,7 +467,7 @@ export async function createAmplifySession(
   user: AmplifyActor,
   ticketId: string,
 ): Promise<{ ok: true; id: string; reused: boolean } | { ok: false; status: number; error: string }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: ticket } = await supabase
     .from('tickets')
@@ -587,7 +587,7 @@ export async function generateAmplifyDraft(
     return { ok: false, status: 400, error: 'Invalid tone' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: session } = await supabase
     .from('amplify_sessions')

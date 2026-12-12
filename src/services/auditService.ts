@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 
 export const AUDIT_ALLOWED_ROLES = ['super_admin', 'central_support']
@@ -119,7 +119,7 @@ async function listAuditLogsSupabase(
     offset: number
   },
 ): Promise<ListAuditLogsResult> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   let query = supabase
     .from('audit_logs')

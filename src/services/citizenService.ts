@@ -5,7 +5,7 @@
  * Upserts citizen records from channel messages.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { normalizePhone } from '@/services/otpService.js'
 
 interface UpsertCitizenResult {
@@ -37,7 +37,7 @@ export async function resolveCitizenForWorkerIntake(
   phoneRaw: string,
   displayName: string,
 ): Promise<WorkerIntakeCitizenResult> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const phone = normalizeCitizenPhoneE164(phoneRaw)
   if (!phone) {
     throw new Error('invalid_phone')
@@ -145,7 +145,7 @@ export async function upsertCitizenFromTelegram(
   displayName: string | undefined,
   phone: string | undefined,
 ): Promise<UpsertCitizenResult> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   // Check if channel identity exists
   const { data: existing } = await supabase
@@ -198,7 +198,7 @@ export async function upsertCitizenFromWhatsApp(
   phoneE164: string,
   displayName?: string,
 ): Promise<UpsertCitizenResult> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const channelUserId = phoneE164.startsWith('+') ? phoneE164 : `+${phoneE164.replace(/\D/g, '')}`
 
   const { data: existing } = await supabase
@@ -256,7 +256,7 @@ export async function getOrCreateConversation(
   channelUserId: string,
   citizenId: string,
 ): Promise<{ conversationId: string; isNew: boolean; ticketId: string | null }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   // Check for active conversation (not completed/abandoned)
   const { data: existing } = await supabase

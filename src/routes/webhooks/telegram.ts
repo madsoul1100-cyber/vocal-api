@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { upsertCitizenFromTelegram, getOrCreateConversation } from '@/services/citizenService.js'
 import {
   handleInboundMessage,
@@ -152,7 +152,7 @@ router.post('/', async (req, res) => {
     return
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const telegramUserId = String(msg.from.id)
   const messageType = detectMessageType(msg)
   const rawText = msg.text ?? msg.caption ?? null

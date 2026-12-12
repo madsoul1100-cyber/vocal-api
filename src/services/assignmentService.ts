@@ -14,7 +14,7 @@
  * job (cron has no user context).
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import {
   buildTerritoryAncestorChain,
@@ -80,7 +80,7 @@ async function getTerritoryAssignmentCursor(
     return res.rows[0]?.last_worker_id ?? null
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('territory_assignment_cursors')
     .select('last_worker_id')
@@ -106,7 +106,7 @@ export async function advanceTerritoryRoundRobinCursor(
     return
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   await supabase.from('territory_assignment_cursors').upsert({
     organization_id: organizationId,
     territory_id: territoryId,
@@ -126,7 +126,7 @@ export async function advanceTerritoryRoundRobinCursor(
  * gets stuck. Workers already in `ticket.offered_worker_ids` are excluded.
  */
 export async function listCandidateWorkers(ticketId: string): Promise<CandidateWorker[]> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: ticket } = await supabase
     .from('tickets')
@@ -267,7 +267,7 @@ export async function findNearestAvailableWorker(ticketId: string): Promise<Cand
  * When multiple workers share a level, round-robin picks the next worker in rotation.
  */
 export async function findTerritoryOwner(ticketId: string): Promise<TerritoryOwnerMatch | null> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: ticket } = await supabase
     .from('tickets')
@@ -338,7 +338,7 @@ export async function findTerritoryOwner(ticketId: string): Promise<TerritoryOwn
  * for testing if no row is found.
  */
 export async function getAcceptanceSlaMinutes(organizationId: string): Promise<number> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('organization_settings')
     .select('acceptance_sla_minutes')
@@ -365,7 +365,7 @@ export async function offerTicketToWorker(args: {
    */
   parallelWithTriage?: boolean
 }): Promise<{ ok: true; assignmentId: string; expiresAt: string } | { ok: false; error: string }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: ticket } = await supabase
     .from('tickets')
@@ -497,7 +497,7 @@ export async function directAssignTicketToWorker(args: {
   parallelWithTriage?: boolean
   matchedTerritoryId?: string | null
 }): Promise<{ ok: true; assignmentId: string } | { ok: false; error: string }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: ticket } = await supabase
     .from('tickets')
@@ -621,7 +621,7 @@ export async function autoAssignTicketByTerritory(
     organizationId?: string
   },
 ): Promise<TerritoryAutoAssignResult> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: ticketRow } = await supabase
     .from('tickets')
     .select('organization_id, territory_id, location_text, original_issue_text, latitude, longitude')
@@ -780,7 +780,7 @@ export async function expireStaleAssignments(): Promise<{
   escalated: number
   sla_breached: number
 }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const nowIso = new Date().toISOString()
 
   let expired = 0

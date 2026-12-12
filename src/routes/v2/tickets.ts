@@ -2,7 +2,7 @@ import { Router } from 'express'
 import multer from 'multer'
 import { requireAuth } from '@/middleware/requireAuth.js'
 import { getCurrentVocalUser } from '@/lib/auth.js'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import {
   listTicketsV2,
   parseTicketsV2ListQuery,
@@ -538,7 +538,7 @@ router.get('/:id/ai-suggestion', requireAuth, async (req, res) => {
   }
 
   const ticketId = String(req.params.id)
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: ticket, error: ticketErr } = await supabase
     .from('tickets')
     .select('id')
@@ -564,7 +564,7 @@ router.get('/:id', requireAuth, async (req, res) => {
   const user = (req as typeof req & { vocalUser: Awaited<ReturnType<typeof getCurrentVocalUser>> })
     .vocalUser
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data, error } = await supabase
     .from('tickets')
     .select(`

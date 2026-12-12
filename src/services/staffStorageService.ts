@@ -1,6 +1,6 @@
 /**
  * Staff profile photo + KYC document storage.
- * Uses AWS S3 when configured; otherwise Supabase Storage bucket `staff-documents`.
+ * S3 only (Floci locally). Refs are stored as `s3:<key>`; bare keys are treated as S3 keys.
  */
 
 import crypto from 'node:crypto'
@@ -21,16 +21,12 @@ import {
 } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { buildAwsClientConfig, toPublicPresignedUrl } from '@/lib/awsClientConfig.js'
-import { localStoragePath, resolveExistingLocalObjectPath } from '@/lib/postgresCompat/storage.js'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
-import { isPostgresMode } from '@/lib/db.js'
 import {
   STAFF_KYC_FILE_MAX_BYTES,
   STAFF_PROFILE_IMAGE_MAX_BYTES,
   type StaffKycDocument,
 } from '@/types/staffDocuments.js'
 
-const SUPABASE_BUCKET = process.env.STAFF_STORAGE_BUCKET ?? 'staff-documents'
 const SIGNED_URL_TTL_SECONDS = 60 * 60
 /** Presigned PUT TTL for browser direct upload (profile / KYC). */
 export const STAFF_UPLOAD_URL_TTL_SECONDS = 15 * 60
@@ -44,7 +40,7 @@ export interface StaffPresignedUploadResult {
   headers: Record<string, string>
   expires_in: number
   kind: StaffUploadKind
-  storage_backend: 's3' | 'supabase'
+  storage_backend: 's3'
   cors_required?: boolean
   cors_setup_doc?: string
 }
@@ -114,6 +110,7 @@ async function uploadToS3(
   body: Buffer,
   mime: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (!isS3Configured()) return { ok: false, error: S3_NOT_CONFIGURED }
   const bucket = process.env.AWS_S3_BUCKET!
   try {
     await s3Client().send(
@@ -131,32 +128,16 @@ async function uploadToS3(
   }
 }
 
-async function uploadToSupabase(
-  path: string,
-  body: Buffer,
-  mime: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
-  const supabase = createSupabaseServiceClient()
-  const { error } = await supabase.storage.from(SUPABASE_BUCKET).upload(path, body, {
-    contentType: mime,
-    upsert: false,
-  })
-  if (error) return { ok: false, error: error.message }
-  return { ok: true }
-}
-
-/** Storage key prefix: `s3:` for AWS, plain path for Supabase bucket. */
+/** Storage ref stored in the DB for an S3 object key. */
 export function storageRef(key: string): string {
-  return isS3Configured() ? `s3:${key}` : key
+  return `s3:${key}`
 }
 
 /** Normalize DB paths so S3-backed refs always include the `s3:` prefix. */
 export function normalizeStaffStorageRef(ref: string): string {
   const trimmed = ref.trim()
   if (!trimmed) return storageRef(DEFAULT_STAFF_PROFILE_STORAGE_PATH)
-  if (trimmed.startsWith('s3:')) return trimmed
-  if (isS3Configured()) return `s3:${trimmed}`
-  return trimmed
+  return trimmed.startsWith('s3:') ? trimmed : `s3:${trimmed}`
 }
 
 export function resolveStaffProfileStoragePath(imageUrl: string | null | undefined): string {
@@ -164,11 +145,11 @@ export function resolveStaffProfileStoragePath(imageUrl: string | null | undefin
   return normalizeStaffStorageRef(trimmed || DEFAULT_STAFF_PROFILE_STORAGE_PATH)
 }
 
-function parseStorageRef(ref: string): { backend: 's3' | 'supabase'; key: string } {
-  const normalized = normalizeStaffStorageRef(ref)
-  if (normalized.startsWith('s3:')) return { backend: 's3', key: normalized.slice(3) }
-  return { backend: 'supabase', key: normalized }
+function parseStorageRef(ref: string): { key: string } {
+  return { key: normalizeStaffStorageRef(ref).slice(3) }
 }
+
+const S3_NOT_CONFIGURED = 'S3 storage is not configured (set AWS_S3_BUCKET and AWS_REGION)'
 
 export async function uploadStaffProfileImage(args: {
   orgId: string
@@ -184,9 +165,7 @@ export async function uploadStaffProfileImage(args: {
   }
 
   const key = buildStaffObjectKey(args.orgId, 'profile', args.mime, args.originalName)
-  const up = isS3Configured()
-    ? await uploadToS3(key, args.buffer, args.mime)
-    : await uploadToSupabase(key, args.buffer, args.mime)
+  const up = await uploadToS3(key, args.buffer, args.mime)
   if (!up.ok) return { error: up.error }
   return { storage_path: storageRef(key) }
 }
@@ -214,9 +193,7 @@ export async function uploadStaffKycDocument(args: {
   }
 
   const key = buildStaffObjectKey(args.orgId, 'kyc', mime, args.originalName)
-  const up = isS3Configured()
-    ? await uploadToS3(key, args.buffer, mime)
-    : await uploadToSupabase(key, args.buffer, mime)
+  const up = await uploadToS3(key, args.buffer, mime)
   if (!up.ok) return { error: up.error }
 
   return {
@@ -250,9 +227,7 @@ export async function ensureDefaultStaffProfileAsset(): Promise<
     return { ok: false, error: msg }
   }
 
-  const up = isS3Configured()
-    ? await uploadToS3(key, buffer, 'image/png')
-    : await uploadToSupabase(key, buffer, 'image/png')
+  const up = await uploadToS3(key, buffer, 'image/png')
   if (!up.ok) return { ok: false, error: up.error }
   return { ok: true, storage_path }
 }
@@ -260,79 +235,44 @@ export async function ensureDefaultStaffProfileAsset(): Promise<
 export async function signedUrlForStaffStorage(
   storagePath: string | null | undefined,
 ): Promise<string | null> {
-  if (!storagePath) return null
-  const { backend, key } = parseStorageRef(normalizeStaffStorageRef(storagePath))
-
-  if (backend === 's3') {
-    if (!isS3Configured()) return null
-    try {
-      return toPublicPresignedUrl(
-        await getSignedUrl(
-          s3Client(),
-          new GetObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
-          { expiresIn: SIGNED_URL_TTL_SECONDS },
-        ),
-      )
-    } catch {
-      return null
-    }
+  if (!storagePath || !isS3Configured()) return null
+  const { key } = parseStorageRef(storagePath)
+  try {
+    return toPublicPresignedUrl(
+      await getSignedUrl(
+        s3Client(),
+        new GetObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
+        { expiresIn: SIGNED_URL_TTL_SECONDS },
+      ),
+    )
+  } catch {
+    return null
   }
-
-  const supabase = createSupabaseServiceClient()
-  const { data, error } = await supabase.storage
-    .from(SUPABASE_BUCKET)
-    .createSignedUrl(key, SIGNED_URL_TTL_SECONDS)
-  if (error || !data?.signedUrl) return null
-  return data.signedUrl
 }
 
-export function staffStorageBackend(): 's3' | 'supabase' {
-  return isS3Configured() ? 's3' : 'supabase'
+export function staffStorageBackend(): 's3' {
+  return 's3'
 }
 
-/** Read object bytes for API streaming (local bucket or S3). */
+/** Read object bytes for API streaming. */
 export async function readStaffStorageObject(
   storagePath: string,
 ): Promise<{ data: Buffer; contentType: string } | null> {
-  const { backend, key } = parseStorageRef(normalizeStaffStorageRef(storagePath))
-
-  if (backend === 's3') {
-    if (!isS3Configured()) return null
-    try {
-      const res = await s3Client().send(
-        new GetObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
-      )
-      const body = res.Body
-      if (!body) return null
-      const bytes = await body.transformToByteArray()
-      return {
-        data: Buffer.from(bytes),
-        contentType: res.ContentType ?? 'application/octet-stream',
-      }
-    } catch {
-      return null
-    }
-  }
-
+  if (!isS3Configured()) return null
+  const { key } = parseStorageRef(storagePath)
   try {
-    const full = localStoragePath(SUPABASE_BUCKET, key)
-    const data = await fs.readFile(full)
-    const ext = key.split('.').pop()?.split('--')[0]?.toLowerCase() ?? ''
-    const mimeByExt: Record<string, string> = {
-      jpg: 'image/jpeg',
-      jpeg: 'image/jpeg',
-      png: 'image/png',
-      webp: 'image/webp',
-      gif: 'image/gif',
-      pdf: 'application/pdf',
+    const res = await s3Client().send(
+      new GetObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
+    )
+    const body = res.Body
+    if (!body) return null
+    const bytes = await body.transformToByteArray()
+    return {
+      data: Buffer.from(bytes),
+      contentType: res.ContentType ?? 'application/octet-stream',
     }
-    return { data, contentType: mimeByExt[ext] ?? 'application/octet-stream' }
   } catch {
-    const supabase = createSupabaseServiceClient()
-    const { data, error } = await supabase.storage.from(SUPABASE_BUCKET).download(key)
-    if (error || !data) return null
-    const buf = Buffer.from(await data.arrayBuffer())
-    return { data: buf, contentType: data.type || 'application/octet-stream' }
+    return null
   }
 }
 
@@ -352,48 +292,22 @@ export function isValidStaffStoragePathForOrg(
 }
 
 export async function verifyStaffStorageObject(storagePath: string): Promise<boolean> {
-  const { backend, key } = parseStorageRef(normalizeStaffStorageRef(storagePath))
-  if (backend === 's3') {
-    if (!isS3Configured()) return false
-    try {
-      await s3Client().send(
-        new HeadObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
-      )
-      return true
-    } catch {
-      return false
-    }
-  }
-  if (isS3Configured()) {
-    try {
-      await s3Client().send(
-        new HeadObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
-      )
-      return true
-    } catch {
-      /* local / supabase */
-    }
-  }
-  const local = await resolveExistingLocalObjectPath(SUPABASE_BUCKET, key)
-  if (local) return true
+  if (!isS3Configured()) return false
+  const { key } = parseStorageRef(storagePath)
   try {
-    const supabase = createSupabaseServiceClient()
-    const { data, error } = await supabase.storage.from(SUPABASE_BUCKET).download(key)
-    return !error && !!data
+    await s3Client().send(new HeadObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }))
+    return true
   } catch {
     return false
   }
 }
 
-/**
- * Stored size and content type from S3 HEAD, or null when the object is not on S3
- * (local/Supabase storage does not expose comparable metadata).
- */
+/** Stored size and content type from S3 HEAD, or null when the object is missing. */
 export async function inspectStaffS3Object(
   storagePath: string,
 ): Promise<{ size: number; contentType: string } | null> {
-  const { backend, key } = parseStorageRef(normalizeStaffStorageRef(storagePath))
-  if (backend !== 's3' || !isS3Configured()) return null
+  if (!isS3Configured()) return null
+  const { key } = parseStorageRef(storagePath)
   try {
     const head = await s3Client().send(
       new HeadObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
@@ -409,28 +323,17 @@ export async function inspectStaffS3Object(
 
 /** Best-effort delete of one stored object. Returns whether the delete call succeeded. */
 export async function deleteStaffStorageObject(storagePath: string): Promise<boolean> {
-  const { backend, key } = parseStorageRef(normalizeStaffStorageRef(storagePath))
+  if (!isS3Configured()) return false
+  const { key } = parseStorageRef(storagePath)
   try {
-    if (backend === 's3') {
-      if (!isS3Configured()) return false
-      await s3Client().send(
-        new DeleteObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
-      )
-      return true
-    }
-    const local = await resolveExistingLocalObjectPath(SUPABASE_BUCKET, key)
-    if (local) {
-      await fs.unlink(local)
-      return true
-    }
-    const { error } = await createSupabaseServiceClient().storage.from(SUPABASE_BUCKET).remove([key])
-    return !error
+    await s3Client().send(new DeleteObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }))
+    return true
   } catch {
     return false
   }
 }
 
-/** S3 only: every stored profile-photo object for an org, with its last-modified time. */
+/** Every stored profile-photo object for an org, with its last-modified time. */
 export async function listStaffS3ProfileObjects(
   orgId: string,
 ): Promise<{ key: string; lastModified: Date }[]> {
@@ -498,12 +401,8 @@ export async function createStaffPresignedUploadUrl(args: {
     }
   }
 
-  if (isPostgresMode() && !isS3Configured()) {
-    return {
-      code: 'storage_unconfigured',
-      error:
-        'Direct staff upload requires AWS_S3_BUCKET when using DATABASE_URL, or use multipart POST/PATCH /workers.',
-    }
+  if (!isS3Configured()) {
+    return { code: 'storage_unconfigured', error: S3_NOT_CONFIGURED }
   }
 
   const mimeForKey =
@@ -512,52 +411,32 @@ export async function createStaffPresignedUploadUrl(args: {
   const storage_path = storageRef(objectKey)
   const contentType = mimeForKey
 
-  if (isS3Configured()) {
-    try {
-      const upload_url = toPublicPresignedUrl(
-        await getSignedUrl(
-          s3Client(),
-          new PutObjectCommand({
-            Bucket: process.env.AWS_S3_BUCKET!,
-            Key: objectKey,
-            ContentType: contentType,
-            ContentLength: size,
-          }),
-          { expiresIn: STAFF_UPLOAD_URL_TTL_SECONDS },
-        ),
-      )
-      return {
-        upload_url,
-        storage_path,
-        method: 'PUT',
-        headers: { 'Content-Type': contentType },
-        expires_in: STAFF_UPLOAD_URL_TTL_SECONDS,
-        kind: args.kind,
-        storage_backend: 's3',
-        cors_required: true,
-        cors_setup_doc: 'docs/s3-cors-ticket-attachments.example.json',
-      }
-    } catch (err) {
-      return { error: err instanceof Error ? err.message : 'Presigned upload URL failed' }
+  try {
+    const upload_url = toPublicPresignedUrl(
+      await getSignedUrl(
+        s3Client(),
+        new PutObjectCommand({
+          Bucket: process.env.AWS_S3_BUCKET!,
+          Key: objectKey,
+          ContentType: contentType,
+          ContentLength: size,
+        }),
+        { expiresIn: STAFF_UPLOAD_URL_TTL_SECONDS },
+      ),
+    )
+    return {
+      upload_url,
+      storage_path,
+      method: 'PUT',
+      headers: { 'Content-Type': contentType },
+      expires_in: STAFF_UPLOAD_URL_TTL_SECONDS,
+      kind: args.kind,
+      storage_backend: 's3',
+      cors_required: true,
+      cors_setup_doc: 'docs/s3-cors-ticket-attachments.example.json',
     }
-  }
-
-  const supabase = createSupabaseServiceClient()
-  const { data, error } = await supabase.storage
-    .from(SUPABASE_BUCKET)
-    .createSignedUploadUrl(objectKey, { upsert: false })
-  if (error || !data?.signedUrl) {
-    return { error: error?.message ?? 'Presigned upload URL failed' }
-  }
-
-  return {
-    upload_url: data.signedUrl,
-    storage_path,
-    method: 'PUT',
-    headers: { 'Content-Type': contentType },
-    expires_in: STAFF_UPLOAD_URL_TTL_SECONDS,
-    kind: args.kind,
-    storage_backend: 'supabase',
+  } catch (err) {
+    return { error: err instanceof Error ? err.message : 'Presigned upload URL failed' }
   }
 }
 

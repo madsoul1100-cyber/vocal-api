@@ -1,5 +1,5 @@
-import type { SupabaseClient } from '@supabase/supabase-js'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import type { DbClient } from '@/lib/dbClient.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 
 export interface AmplifySourceAttachmentMeta {
@@ -174,7 +174,7 @@ async function listTicketAttachmentsForAmplify(
     return res.rows
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('ticket_attachments')
     .select(
@@ -215,7 +215,7 @@ async function listTicketNotesForAmplify(ticketId: string): Promise<TicketNoteRo
     return res.rows
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('ticket_notes')
     .select(
@@ -262,7 +262,7 @@ async function loadTicketCaseContext(ticketId: string): Promise<TicketCaseContex
     return res.rows[0] ?? null
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('tickets')
     .select(
@@ -323,7 +323,7 @@ async function loadLatestTranscript(ticketId: string): Promise<TranscriptRow | n
     return res.rows[0] ?? null
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('ai_ticket_suggestions')
     .select('id, transcript')
@@ -339,7 +339,7 @@ async function loadLatestTranscript(ticketId: string): Promise<TranscriptRow | n
 }
 
 async function existingRefIds(
-  db: SupabaseClient,
+  db: DbClient,
   sessionId: string,
   sourceType: string,
 ): Promise<Set<string>> {
@@ -360,9 +360,9 @@ async function existingRefIds(
 export async function syncAllAmplifySourcesFromTicket(
   sessionId: string,
   ticketId: string,
-  supabase?: SupabaseClient,
+  supabase?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createSupabaseServiceClient()
+  const db = supabase ?? createDbClient()
   await Promise.all([
     syncTicketAttachmentsToAmplifySources(sessionId, ticketId, db),
     syncFieldNotesToAmplifySources(sessionId, ticketId, db),
@@ -375,9 +375,9 @@ export async function seedAmplifySourcesForSession(
   sessionId: string,
   ticket: { original_issue_text: string | null; normalized_summary: string | null },
   ticketId: string,
-  supabase?: SupabaseClient,
+  supabase?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createSupabaseServiceClient()
+  const db = supabase ?? createDbClient()
 
   const textSeeds: Array<{
     source_type: string
@@ -416,9 +416,9 @@ export async function seedAmplifySourcesForSession(
 export async function syncTicketAttachmentsToAmplifySources(
   sessionId: string,
   ticketId: string,
-  supabase?: SupabaseClient,
+  supabase?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createSupabaseServiceClient()
+  const db = supabase ?? createDbClient()
   const attachments = await listTicketAttachmentsForAmplify(ticketId)
   if (!attachments.length) return
 
@@ -446,9 +446,9 @@ export async function syncTicketAttachmentsToAmplifySources(
 export async function syncFieldNotesToAmplifySources(
   sessionId: string,
   ticketId: string,
-  supabase?: SupabaseClient,
+  supabase?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createSupabaseServiceClient()
+  const db = supabase ?? createDbClient()
   const notes = await listTicketNotesForAmplify(ticketId)
   if (!notes.length) return
 
@@ -473,9 +473,9 @@ export async function syncFieldNotesToAmplifySources(
 export async function syncTranscriptToAmplifySources(
   sessionId: string,
   ticketId: string,
-  supabase?: SupabaseClient,
+  supabase?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createSupabaseServiceClient()
+  const db = supabase ?? createDbClient()
   const latest = await loadLatestTranscript(ticketId)
 
   const { data: existing } = await db
@@ -513,9 +513,9 @@ export async function syncTranscriptToAmplifySources(
 export async function syncCaseMetadataToAmplifySources(
   sessionId: string,
   ticketId: string,
-  supabase?: SupabaseClient,
+  supabase?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createSupabaseServiceClient()
+  const db = supabase ?? createDbClient()
   const ctx = await loadTicketCaseContext(ticketId)
   if (!ctx) return
 
@@ -625,7 +625,7 @@ export async function updateAmplifySourceSelections(
     return { ok: false, status: 400, error: 'sources array is required' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: session } = await supabase
     .from('amplify_sessions')
     .select('id, organization_id')

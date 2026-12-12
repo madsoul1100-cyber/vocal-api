@@ -2,7 +2,7 @@
  * WhatsApp (Twilio) conversation state machine — mirrors telegramFlow.ts.
  */
 
-import type { SupabaseClient } from '@supabase/supabase-js'
+import type { DbClient } from '@/lib/dbClient.js'
 import {
   BOT,
   sendWhatsAppMessage,
@@ -57,7 +57,7 @@ export interface IncomingMessage {
 }
 
 export interface FlowContext {
-  supabase: SupabaseClient
+  supabase: DbClient
   organizationId: string
   conversationId: string
   citizenId: string

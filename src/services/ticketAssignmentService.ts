@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import {
   advanceTerritoryRoundRobinCursor,
@@ -117,7 +117,7 @@ export async function countAssignableWorkers(organizationId: string): Promise<nu
     )
     return Number(res.rows[0]?.c ?? 0)
   }
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { count } = await supabase
     .from('users')
     .select('id', { count: 'exact', head: true })
@@ -203,7 +203,7 @@ async function listAssignableWorkersPaginatedSupabase(
   organizationId: string,
   opts: AssignableWorkersListOptions,
 ): Promise<AssignableWorkersListResult> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const selectCols = opts.territoryId
     ? 'id, full_name, user_territories!inner(territory_id)'
     : 'id, full_name, user_territories(territory_id)'
@@ -254,7 +254,7 @@ export async function getCurrentAssignment(
   ticketId: string,
   organizationId: string,
 ): Promise<TicketCurrentAssignment | null> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: ticket } = await supabase
     .from('tickets')
     .select('id')
@@ -294,7 +294,7 @@ async function validateWorkerForAssign(
   organizationId: string,
   workerId: string,
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: worker } = await supabase
     .from('users')
     .select('id, organization_id, active, role_id')
@@ -319,7 +319,7 @@ async function assertTicketInOrg(
   | { ok: true; territory_id: string | null }
   | { ok: false; status: number; error: string }
 > {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: ticket } = await supabase
     .from('tickets')
     .select('id, territory_id')

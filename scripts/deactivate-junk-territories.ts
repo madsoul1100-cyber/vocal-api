@@ -6,7 +6,7 @@
  *   ORG_ID=<uuid> npm run cleanup:territories -- --dry-run
  */
 import '../src/loadEnv.js'
-import { createSupabaseServiceClient } from '../src/lib/supabase.js'
+import { createDbClient } from '../src/lib/dbClient.js'
 import { invalidateTerritoryTreeCache } from '../src/services/territoryService.js'
 
 const ORG_ID = process.env.ORG_ID?.trim()
@@ -26,7 +26,7 @@ if (!ORG_ID) {
 }
 
 async function main() {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: levels } = await supabase
     .from('territory_level_definitions')

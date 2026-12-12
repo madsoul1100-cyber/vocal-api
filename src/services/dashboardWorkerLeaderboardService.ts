@@ -7,7 +7,7 @@
  * - **pending**: open tickets currently owned by worker (snapshot), territory scoped only.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import {
   buildDashboardWebMeta,
@@ -170,7 +170,7 @@ async function loadLeaderboardSupabase(
   metric: WorkerLeaderboardMetric,
 ): Promise<WorkerLeaderboardEntry[]> {
   const { dateRange } = resolved
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: workers } = await supabase
     .from('users')

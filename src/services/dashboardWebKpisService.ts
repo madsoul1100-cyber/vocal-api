@@ -11,7 +11,7 @@
  * Null territory tickets: included on whole-state views (same as ticket-categories chart)
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import {
   buildDashboardWebMeta,
@@ -213,7 +213,7 @@ async function loadKpisSupabase(
     return emptyCounts()
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: tickets } = await supabase
     .from('tickets')
     .select(

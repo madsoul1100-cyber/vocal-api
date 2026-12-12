@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import { expireStaleAssignments } from '@/services/assignmentService.js'
 
@@ -59,7 +59,7 @@ async function listExpireJobRunsPg(orgId: string): Promise<JobRunRow[]> {
 }
 
 async function listExpireJobRunsSupabase(orgId: string): Promise<JobRunRow[]> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('audit_logs')
     .select('id, created_at, new_value_json, users:actor_user_id(full_name)')
@@ -89,7 +89,7 @@ export async function runExpireAssignmentsJob(user: {
   organization_id: string
 }): Promise<ExpireJobResult | { ok: false; error: string }> {
   const startedAt = new Date()
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   try {
     const summary = await expireStaleAssignments()

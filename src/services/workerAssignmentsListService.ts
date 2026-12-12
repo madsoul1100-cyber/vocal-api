@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import { PENDING_CLOSURE_SUB_STATUS } from '@/lib/ticketStatusCatalog.js'
 import { TICKETS_V2_SLA_AT_RISK_HOURS } from '@/services/ticketQueries.js'
@@ -382,7 +382,7 @@ async function loadCitizenPhones(
     return phoneMap
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: identities } = await supabase
     .from('citizen_channel_identities')
     .select('citizen_id, phone')
@@ -419,7 +419,7 @@ async function loadCitizenDisplayNames(
     return nameMap
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: identities } = await supabase
     .from('citizens')
     .select('id, display_name')
@@ -450,7 +450,7 @@ async function loadRaisedCitizenPhones(citizenIds: string[]): Promise<Record<str
     return phoneMap
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: identities } = await supabase
     .from('citizen_channel_identities')
     .select('citizen_id, phone')
@@ -482,7 +482,7 @@ async function loadRaisedCitizenDisplayNames(citizenIds: string[]): Promise<Reco
     return nameMap
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: citizens } = await supabase
     .from('citizens')
     .select('id, display_name')
@@ -781,7 +781,7 @@ async function listOfferedSupabase(
   workerId: string,
   opts: WorkerAssignmentsListOptions,
 ): Promise<WorkerAssignmentsListResult> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const nowISO = new Date().toISOString()
 
   let query = supabase
@@ -894,7 +894,7 @@ async function listOwnedTicketsSupabase(
   bucket: 'active' | 'closed',
   opts: WorkerAssignmentsListOptions,
 ): Promise<WorkerAssignmentsListResult> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   let query = supabase
     .from('tickets')
@@ -1008,7 +1008,7 @@ async function loadTicketsWithActiveWorkerAssignment(
     return new Set(res.rows.map((r) => r.ticket_id))
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('ticket_assignments')
     .select('ticket_id')
@@ -1099,7 +1099,7 @@ async function listRaisedSupabase(
   workerId: string,
   opts: WorkerAssignmentsListOptions,
 ): Promise<WorkerAssignmentsListResult> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const ascending = opts.order === 'asc'
 
   const { data: audits, count, error: auditErr } = await supabase
@@ -1266,7 +1266,7 @@ export async function getWorkerAssignmentsSummary(workerId: string): Promise<Wor
     }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const nowISO = new Date().toISOString()
 
   const [offeredRes, activeRes, closedRes, raisedRes, userRes] = await Promise.all([

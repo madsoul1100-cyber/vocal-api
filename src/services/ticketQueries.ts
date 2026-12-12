@@ -5,10 +5,10 @@
  * Always scoped by org. RLS adds additional user-level scoping.
  */
 
-import type { SupabaseClient } from '@supabase/supabase-js'
+import type { DbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import { SQL_TICKET_LIST } from '@/lib/postgresCompat/embedSql.js'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import type { TicketStage, Severity, TicketSubStatus } from '@/types/database.js'
 import { SUB_STATUS_LABELS } from '@/types/database.js'
 import { isValidSubStatus } from '@/lib/ticketStatusCatalog.js'
@@ -193,7 +193,7 @@ export interface TicketFilters {
 }
 
 export async function queryTickets(
-  supabase: SupabaseClient,
+  supabase: DbClient,
   orgId: string,
   filters: TicketFilters = {},
 ) {
@@ -524,7 +524,7 @@ async function listTicketsV2Supabase(
   orgId: string,
   opts: TicketListV2Options,
 ): Promise<TicketListV2Result> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   let query = supabase
     .from('tickets')

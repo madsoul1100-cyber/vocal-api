@@ -3,7 +3,7 @@
  * Sets tickets.category_id from suggested_category; later AI runs can override.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import {
   DEFAULT_TICKET_SEVERITY,
   normalizeTicketSeverity,
@@ -50,7 +50,7 @@ export async function resolveIssueCategoryId(
   const label = categoryLabel?.trim()
   if (!label) return null
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const base = supabase
     .from('issue_categories')
     .select('id, name')
@@ -85,7 +85,7 @@ export async function persistAiSuggestionAndApplyToTicket(args: {
   overrideCategory?: boolean
 }): Promise<{ suggestionInserted: boolean; fieldsApplied: string[] }> {
   const { ticketId, organizationId, result, overrideCategory = false } = args
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const fieldsApplied: string[] = []
 
   const { error: insErr } = await supabase.from('ai_ticket_suggestions').insert({
@@ -155,7 +155,7 @@ export async function ensureTicketSeverityAtIntake(args: {
   ticketId: string
   severityHint?: string | null
 }): Promise<{ severity: Severity; applied: boolean }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: ticket } = await supabase
     .from('tickets')
     .select('severity')

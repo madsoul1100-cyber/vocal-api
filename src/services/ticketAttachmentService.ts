@@ -1,22 +1,17 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import {
-  BUCKET_NAME,
   createTicketAttachmentUploadUrl,
   isValidTicketAttachmentStoragePath,
-  parseTicketAttachmentStorageRef,
   readTicketAttachmentObject,
   resolveTicketAttachmentPreviewUrl,
   signedUrlFor,
   signedUrlsFor,
-  ticketAttachmentMediaPath,
   type TicketAttachmentUploadUrlResult,
   uploadWorkerAttachment,
-  usesLocalTicketAttachmentFiles,
   validateTicketUploadSize,
   verifyTicketAttachmentObject,
 } from '@/services/attachmentService.js'
-import { resolveExistingLocalObjectPath } from '@/lib/postgresCompat/storage.js'
 
 function attachmentTypeFromMime(mime: string): TicketAttachmentItem['attachment_type'] {
   if (mime.startsWith('image/')) return 'image'
@@ -108,7 +103,7 @@ export function parseAttachmentsListQuery(query: Record<string, unknown>): {
 }
 
 export async function ticketHasAttachments(ticketId: string): Promise<boolean> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { count, error } = await supabase
     .from('ticket_attachments')
     .select('id', { count: 'exact', head: true })
@@ -122,7 +117,7 @@ export async function ticketHasAttachments(ticketId: string): Promise<boolean> {
 }
 
 export async function ticketHasNotes(ticketId: string): Promise<boolean> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { count, error } = await supabase
     .from('ticket_notes')
     .select('id', { count: 'exact', head: true })
@@ -141,7 +136,7 @@ type TicketLookup =
   | { ok: false; error: string }
 
 async function assertTicketInOrg(ticketId: string, organizationId: string): Promise<TicketLookup> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data, error } = await supabase
     .from('tickets')
     .select('id, citizen_identity_revealed_at')
@@ -194,7 +189,6 @@ async function mapAttachmentRows(
   }>,
   can_preview_media: boolean,
   signed: Record<string, string>,
-  useLocalMedia: boolean,
 ): Promise<TicketAttachmentItem[]> {
   return Promise.all(
     rows.map(async (r) => {
@@ -202,15 +196,9 @@ async function mapAttachmentRows(
         r.storage_path.startsWith('telegram:') || r.storage_path.startsWith('twilio:')
       let preview_url: string | null = null
       if (can_preview_media && !legacy) {
-        if (useLocalMedia) {
-          const { key } = parseTicketAttachmentStorageRef(r.storage_path)
-          const onDisk = await resolveExistingLocalObjectPath(BUCKET_NAME, key)
-          preview_url = onDisk ? ticketAttachmentMediaPath(r.ticket_id, r.id) : null
-        } else {
-          preview_url =
-            signed[r.storage_path] ??
-            (await resolveTicketAttachmentPreviewUrl(r.ticket_id, r.id, r.storage_path))
-        }
+        preview_url =
+          signed[r.storage_path] ??
+          (await resolveTicketAttachmentPreviewUrl(r.ticket_id, r.id, r.storage_path))
       }
       return {
         id: r.id,
@@ -294,15 +282,12 @@ async function listTicketNotesAndAttachmentsPg(
     const notesTotal = Number(notesCountRes.rows[0]?.c ?? 0)
     const attachmentsTotal = Number(attachmentsCountRes.rows[0]?.c ?? 0)
     const paths = attachmentsRes.rows.map((r) => r.storage_path)
-    const useLocalMedia = usesLocalTicketAttachmentFiles()
-    const signed =
-      can_preview_media && !useLocalMedia ? await signedUrlsFor(paths) : {}
+    const signed = can_preview_media ? await signedUrlsFor(paths) : {}
 
     const attachments = await mapAttachmentRows(
       attachmentsRes.rows,
       can_preview_media,
       signed,
-      useLocalMedia,
     )
 
     return {
@@ -331,7 +316,7 @@ async function listTicketNotesAndAttachmentsSupabase(
     }
   | { error: string }
 > {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const notesQuery = supabase
     .from('ticket_notes')
@@ -363,8 +348,7 @@ async function listTicketNotesAndAttachmentsSupabase(
   if (attachmentsRes.error) return { error: attachmentsRes.error.message }
 
   const paths = (attachmentsRes.data ?? []).map((r) => r.storage_path as string)
-  const useLocalMedia = usesLocalTicketAttachmentFiles()
-  const signed = can_preview_media && !useLocalMedia ? await signedUrlsFor(paths) : {}
+  const signed = can_preview_media ? await signedUrlsFor(paths) : {}
 
   const notes = (notesRes.data ?? []).map((r) =>
     mapNoteRow({
@@ -392,7 +376,6 @@ async function listTicketNotesAndAttachmentsSupabase(
     })),
     can_preview_media,
     signed,
-    useLocalMedia,
   )
 
   return {
@@ -473,7 +456,7 @@ export async function createTicketNotesAndAttachments(
     return { error: ticketRes.error, status: ticketRes.error === 'Ticket not found' ? 404 : 500 }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   let note: TicketNoteItem | null = null
   let attachment: TicketAttachmentItem | null = null
 
@@ -633,7 +616,7 @@ export async function streamTicketAttachmentMedia(
     return { ok: false, error: 'Forbidden', status: 403 }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: row, error } = await supabase
     .from('ticket_attachments')
     .select('id, ticket_id, file_name, storage_path, mime_type')
@@ -759,7 +742,7 @@ export async function completeTicketAttachmentUpload(
     return { error: 'File not found in storage — upload may have failed or expired', status: 400 }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   let note: TicketNoteItem | null = null
   let attachment: TicketAttachmentItem | null = null
 
@@ -826,7 +809,7 @@ async function insertTicketNote(args: {
 }): Promise<{ note: TicketNoteItem } | { error: string; status: number }> {
   const noteType = parseNoteType(args.note_type)
   const isInternal = args.is_internal !== false
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   if (isPostgresMode()) {
     const ins = await dbQuery<{

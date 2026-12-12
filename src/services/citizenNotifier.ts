@@ -12,7 +12,7 @@
  * text. Outbound traffic also won't inflate retention costs this way.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { sendTelegramMessage, citizenStageLabel } from './telegramService'
 import { sendWhatsAppMessage } from './whatsappService'
 import type { Channel } from '@/types/database.js'
@@ -110,7 +110,7 @@ export async function notifyCitizenOfTicketUpdate(args: {
   key?: EventKey
 }): Promise<{ sent: boolean; reason?: string }> {
   try {
-    const supabase = createSupabaseServiceClient()
+    const supabase = createDbClient()
 
     const { data: ticket } = await supabase
       .from('tickets')

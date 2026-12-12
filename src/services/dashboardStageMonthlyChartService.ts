@@ -4,7 +4,7 @@
  * Territory scoped only; ignores dashboard date picker.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import type { TicketStage } from '@/types/database.js'
 import {
@@ -167,7 +167,7 @@ async function aggregateMonthlyStageSnapshotsSupabase(
     return []
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: tickets } = await supabase
     .from('tickets')
     .select('id, created_at, territory_id')

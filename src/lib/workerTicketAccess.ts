@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 
 const WORKER_FILED_TICKET_EVENT = 'worker_filed_ticket'
@@ -16,7 +16,7 @@ export async function resolveWorkerFiledByUserId(ticketId: string): Promise<stri
     return res.rows[0]?.actor_user_id ?? null
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('audit_logs')
     .select('actor_user_id')
@@ -45,7 +45,7 @@ async function hasActiveWorkerAssignment(
     return !!status && ACTIVE_ASSIGNMENT_STATUSES.has(status)
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('ticket_assignments')
     .select('status')

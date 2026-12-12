@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import { canAccessWorkersPage } from '@/lib/roleHierarchy.js'
 
@@ -43,7 +43,7 @@ function canManageTerritories(role: string | null | undefined): boolean {
 }
 
 async function ensureDefaultTerritoryLevel(orgId: string): Promise<string> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   if (isPostgresMode()) {
     const existing = await dbQuery<{ id: string }>(
@@ -122,7 +122,7 @@ async function loadOrgTerritoryRows(orgId: string): Promise<TerritoryRow[]> {
     return res.rows
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('territories')
     .select(
@@ -167,7 +167,7 @@ export async function listTerritoryLevels(orgId: string): Promise<TerritoryLevel
     return res.rows
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('territory_level_definitions')
     .select('level_order, label')
@@ -382,7 +382,7 @@ export async function repairTelanganaDistrictParents(orgId: string): Promise<num
   const orphans = rows.filter((r) => r.level_order === 2 && r.parent_territory_id !== stateId)
   if (orphans.length === 0) return 0
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   let fixed = 0
   for (const o of orphans) {
     const { error } = await supabase
@@ -496,7 +496,7 @@ export async function listOrgTerritories(orgId: string): Promise<TerritoryOption
     return res.rows
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('territories')
     .select('id, name')
@@ -534,7 +534,7 @@ export async function listTerritoryIdsByNamePattern(
     return res.rows.map((r) => r.id)
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const safe = pattern.replace(/[%_]/g, '\\$&')
   const { data } = await supabase
     .from('territories')
@@ -570,7 +570,7 @@ export async function listUserIdsWithTerritoryNameMatch(
   const territoryIds = await listTerritoryIdsByNamePattern(orgId, pattern)
   if (territoryIds.length === 0) return []
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('user_territories')
     .select('user_id')
@@ -598,7 +598,7 @@ export async function createOrgTerritory(
   }
 
   const orgId = actor.organization_id
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   if (isPostgresMode()) {
     const dup = await dbQuery<{ id: string }>(
@@ -669,7 +669,7 @@ export async function validateTerritoryIdsForOrg(
     return { ok: true, ids: unique }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('territories')
     .select('id')

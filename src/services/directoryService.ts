@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 
 const WRITE_ROLES = ['super_admin', 'central_support']
@@ -87,7 +87,7 @@ async function listDirectoryContactsSupabase(
   orgId: string,
   opts: { search?: string; status?: string },
 ): Promise<{ contacts: DirectoryContact[]; count: number }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   let query = supabase
     .from('directory_contacts')
     .select(
@@ -229,7 +229,7 @@ async function attachContactCategories(
     }))
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: tags } = await supabase
     .from('directory_contact_tags')
     .select('contact_id, tag_value')
@@ -338,7 +338,7 @@ async function listDirectoryContactsV2Supabase(
   orgId: string,
   opts: DirectoryListV2Options,
 ): Promise<DirectoryListV2Result> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const selectBase =
     'id, contact_name, organization_name, role_designation, phone, phone_alternate, email, availability_notes, internal_notes, verification_status, active'
 
@@ -421,7 +421,7 @@ export async function createDirectoryContact(
     ? String(body.verification_status)
     : 'unverified'
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const insert = {
     organization_id: user.organization_id,
     contact_name,
@@ -464,7 +464,7 @@ export async function updateDirectoryContact(
     return { ok: false as const, status: 403, error: 'Insufficient role' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: current } = await supabase
     .from('directory_contacts')
     .select('id, organization_id')
@@ -526,7 +526,7 @@ export async function archiveDirectoryContact(
     return { ok: false as const, status: 403, error: 'Insufficient role' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: current } = await supabase
     .from('directory_contacts')
     .select('id, organization_id')

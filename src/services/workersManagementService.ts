@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import { hashPassword } from '@/services/authService.js'
 import { normalizePhone } from '@/services/otpService.js'
@@ -71,7 +71,7 @@ async function listAllRoles(): Promise<RoleOption[]> {
     )
     return res.rows.map(normalizeRoleOption)
   }
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('roles')
     .select('id, name, display_name, hierarchy_level')
@@ -109,7 +109,7 @@ async function loadRoleById(roleId: string): Promise<RoleRef | null> {
       hierarchy_level: row.hierarchy_level ?? hierarchyLevelForRoleName(row.name) ?? 99,
     }
   }
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('roles')
     .select('id, name, hierarchy_level')
@@ -591,7 +591,7 @@ async function getWorkersOrgSummaryPg(orgId: string): Promise<WorkersOrgSummary>
 }
 
 async function getWorkersOrgSummarySupabase(orgId: string): Promise<WorkersOrgSummary> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const [activeRes, inactiveRes] = await Promise.all([
     supabase
       .from('users')
@@ -735,7 +735,7 @@ async function listWorkersV2Supabase(
   orgId: string,
   opts: WorkersListV2Options,
 ): Promise<Pick<WorkersListV2Result, 'workers' | 'pagination' | 'pending' | 'pending_pagination'>> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   let territoryFilterIds: string[] | undefined
   if (opts.territoryName && !opts.territoryId) {
@@ -1102,7 +1102,7 @@ async function assertUniqueStaffContact(
   phone: string | null,
   email: string | null,
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   if (phone) {
     const { data: existingPhone } = await supabase
       .from('users')
@@ -1212,7 +1212,7 @@ export async function createOrgUser(
     profile.image_url = asset.storage_path
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const now = new Date().toISOString()
 
   if (!email) {
@@ -1387,7 +1387,7 @@ async function loadOrgUserRow(
   orgId: string,
   userId: string,
 ): Promise<WorkerDetailRow | { error: string } | null> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data, error } = await supabase
     .from('users')
     .select(WORKER_DETAIL_SELECT)
@@ -1488,7 +1488,7 @@ export async function streamWorkerActivationMedia(
     return { ok: false, status: 403, error: 'Insufficient role' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: request } = await supabase
     .from('worker_activation_requests')
     .select('id, organization_id, requested_by, image_url, kyc_documents')
@@ -1545,7 +1545,7 @@ async function syncUserTerritories(
   territoryIds: string[],
   primaryTerritoryId: string | null,
 ) {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   await supabase.from('user_territories').delete().eq('user_id', userId)
 
   if (territoryIds.length === 0) return
@@ -1573,7 +1573,7 @@ export async function updateOrgUser(
     return { ok: false as const, status: 403, error: 'Insufficient role' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: current } = await supabase
     .from('users')
     .select('id, organization_id, active, approved_at')
@@ -1819,7 +1819,7 @@ export async function deactivateOrgUser(
     return { ok: false as const, status: 400, error: 'Cannot deactivate your own account' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: current } = await supabase
     .from('users')
     .select('id, organization_id, active, full_name')
@@ -1880,7 +1880,7 @@ export async function processActivationRequest(
     return { ok: false as const, status: 400, error: 'A reason is required to reject' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: request } = await supabase
     .from('worker_activation_requests')
     .select(

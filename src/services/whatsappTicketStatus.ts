@@ -2,7 +2,7 @@
  * WhatsApp ticket status — picker menu + direct status (localized).
  */
 
-import type { SupabaseClient } from '@supabase/supabase-js'
+import type { DbClient } from '@/lib/dbClient.js'
 import { sendWhatsAppMessage, extractTicketNumber } from './whatsappService.js'
 import {
   formatWhatsAppDate,
@@ -59,7 +59,7 @@ export function buildTicketPickerMessage(tickets: CitizenTicketRow[], lang: What
 }
 
 export async function fetchCitizenTickets(
-  supabase: SupabaseClient,
+  supabase: DbClient,
   organizationId: string,
   citizenId: string,
   limit = 5,
@@ -86,7 +86,7 @@ function formatStatusBody(t: CitizenTicketRow, lang: WhatsAppLang): string {
 
 export async function sendTicketStatus(
   channelUserId: string,
-  supabase: SupabaseClient,
+  supabase: DbClient,
   organizationId: string,
   ticketNumber: string,
   lang: WhatsAppLang,
@@ -109,7 +109,7 @@ export async function sendTicketStatus(
 }
 
 export interface OfferTicketStatusArgs {
-  supabase: SupabaseClient
+  supabase: DbClient
   organizationId: string
   citizenId: string
   channelUserId: string

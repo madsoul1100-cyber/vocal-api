@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { enrichTicketFromIssueText, resolveIssueCategoryId } from '@/services/ticketIntakeAi.js'
 import { applyCriticalSeveritySideEffects } from '@/services/ticketService.js'
 import { buildTriageCompletePatch } from '@/services/ticketTriageService.js'
@@ -29,7 +29,7 @@ export function shouldFetchAiSuggestion(
 async function fetchPendingAiSuggestionRow(
   ticketId: string,
 ): Promise<AiTicketSuggestion | null> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data, error } = await supabase
     .from('ai_ticket_suggestions')
     .select('*')
@@ -52,7 +52,7 @@ async function fetchPendingAiSuggestionRow(
 export async function getPendingAiSuggestion(
   ticketId: string,
 ): Promise<AiTicketSuggestion | null> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: ticket, error: ticketErr } = await supabase
     .from('tickets')
@@ -96,7 +96,7 @@ export async function confirmAiSuggestion(
     return { ok: false as const, status: 403, error: 'Forbidden — central support or super admin only' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: ticket, error: ticketErr } = await supabase
     .from('tickets')

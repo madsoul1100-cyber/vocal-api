@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import {
   getTicketStatusOptionsForRole,
   isClosedSubStatus,
@@ -51,7 +51,7 @@ function isPrivilegedRole(role: string | null | undefined): boolean {
 async function hasCitizenContactedHistory(
   ticketId: string,
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { count: historyCount, error: histErr } = await supabase
     .from('ticket_stage_history')
@@ -75,7 +75,7 @@ async function hasCitizenContactedHistory(
 async function hasClosureNote(
   ticketId: string,
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { count: noteCount, error: noteErr } = await supabase
     .from('ticket_notes')
@@ -106,7 +106,7 @@ async function validateCloseAllowed(
 }
 
 export async function acceptTicket(user: VocalUser, ticketId: string) {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   const { data: assignment } = await supabase
     .from('ticket_assignments')
@@ -223,7 +223,7 @@ export async function rejectTicket(user: VocalUser, ticketId: string, reason: st
     return { ok: false as const, status: 400, error: 'Invalid rejection reason' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: assignment } = await supabase
     .from('ticket_assignments')
     .select('id, ticket_id, worker_user_id, status')
@@ -311,7 +311,7 @@ export async function requestTicketClosure(
     return { ok: false as const, status: 403, error: 'Only ground workers can request ticket closure' }
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: ticket } = await supabase
     .from('tickets')
     .select('id, organization_id, stage, sub_status, owner_user_id')
@@ -470,7 +470,7 @@ export async function updateTicketStatus(
 
   const newStage = stageForSubStatus(subStatus)
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: ticket } = await supabase
     .from('tickets')
     .select('id, organization_id, stage, sub_status, owner_user_id, first_contacted_at')

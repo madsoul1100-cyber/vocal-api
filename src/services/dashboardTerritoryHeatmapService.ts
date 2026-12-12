@@ -6,7 +6,7 @@
  * Tickets with territory_id IS NULL are excluded (not counted on any district).
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import {
   DEFAULT_TERRITORY_STATE_NAME,
@@ -299,7 +299,7 @@ async function aggregateCountsSupabase(
   orgId: string,
   filters: ResolvedDashboardWebHeatmapFilters,
 ): Promise<Array<{ territory_id: string; count: number }>> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
 
   if (filters.metric === 'created') {
     const { data } = await supabase

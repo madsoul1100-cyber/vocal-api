@@ -3,7 +3,7 @@
  * Disabled in production. Set DEV_OFFER_WORKER_PIN=false to turn off in development.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 
 const GROUND_WORKER_ROLE_ID = '00000000-0000-0000-0000-000000000005'
 
@@ -50,7 +50,7 @@ export async function resolveDevPinnedWorkerId(organizationId: string): Promise<
     return cachedWorkerIdByOrg.get(organizationId) ?? null
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const name = devOfferWorkerDisplayName()
   const { data: rows } = await supabase
     .from('users')
@@ -101,7 +101,7 @@ async function verifyGroundWorkerInOrg(
   userId: string,
   organizationId: string,
 ): Promise<boolean> {
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data } = await supabase
     .from('users')
     .select('id')

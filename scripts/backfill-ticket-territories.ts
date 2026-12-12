@@ -17,7 +17,7 @@
  */
 import '../src/loadEnv.js'
 import { dbQuery, isPostgresMode } from '../src/lib/db.js'
-import { createSupabaseServiceClient } from '../src/lib/supabase.js'
+import { createDbClient } from '../src/lib/dbClient.js'
 import { getDistrictAncestor } from '../src/services/territoryCandidateService.js'
 import {
   resolveAndApplyTicketTerritory,
@@ -91,7 +91,7 @@ async function loadTickets(organizationId: string): Promise<TicketRow[]> {
     return res.rows
   }
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   let query = supabase
     .from('tickets')
     .select(

@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 
 const PRIVILEGED_ROLES = ['super_admin', 'central_support']
 
@@ -39,7 +39,7 @@ export async function loadCitizenIdentityForTicket(
   const revealed = !!ticket.citizen_identity_revealed_at
   const anonymous = ticket.anonymous_flag
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const { data: citizen, error: citizenErr } = await supabase
     .from('citizens')
     .select('display_name, verified')

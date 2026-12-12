@@ -5,7 +5,7 @@
  * Tickets with `territory_id IS NULL` are excluded from region ranking.
  */
 
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { isPostgresMode, dbQuery } from '@/lib/db.js'
 import type { TicketStage } from '@/types/database.js'
 import { loadOrgTerritoryRowsCached } from '@/services/territoryService.js'
@@ -180,7 +180,7 @@ async function fetchTicketTerritoryStageCountsSupabase(
   const { dateRange, territoryIds } = resolved
   if (territoryIds.length === 0) return []
 
-  const supabase = createSupabaseServiceClient()
+  const supabase = createDbClient()
   const territorySet = new Set(territoryIds)
   const { data } = await supabase
     .from('tickets')
