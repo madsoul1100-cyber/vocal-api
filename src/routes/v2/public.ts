@@ -122,6 +122,7 @@ router.get(
         verification_call: settings.verification.callAfterCreate,
         public_dashboard: true,
         feed: true,
+        ai_only_flow: settings.flow.aiOnly,
       },
     })
   }),

@@ -48,6 +48,19 @@ export interface BharosaSettings {
     whatsappEnabled: boolean
     smsFallback: boolean
   }
+  /** AI-only complaint flow (see the app repo's docs/ai-only-flow-design.md). */
+  flow: {
+    /** New app-filed complaints are handled by the bots instead of staff/workers. Existing tickets keep their own `flow`. */
+    aiOnly: boolean
+    /** Daily AI spend cap per organisation (USD). New AI work is blocked at the cap and routed to customer support. */
+    dailyBudgetUsd: number
+    /** Citizen + bot messages accepted per ticket per day. */
+    maxMessagesPerTicketPerDay: number
+    /** Longest accepted citizen message. */
+    maxMessageChars: number
+    /** New complaints one citizen may file per day. */
+    maxNewCasesPerCitizenPerDay: number
+  }
 }
 
 export const DEFAULT_SETTINGS: BharosaSettings = {
@@ -87,6 +100,13 @@ export const DEFAULT_SETTINGS: BharosaSettings = {
   notifications: {
     whatsappEnabled: true,
     smsFallback: false,
+  },
+  flow: {
+    aiOnly: false,
+    dailyBudgetUsd: 5,
+    maxMessagesPerTicketPerDay: 30,
+    maxMessageChars: 1000,
+    maxNewCasesPerCitizenPerDay: 5,
   },
 }
 
