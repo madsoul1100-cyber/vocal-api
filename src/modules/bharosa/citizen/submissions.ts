@@ -11,6 +11,7 @@ import { tenantApp } from '@/config/tenant.config.js'
 import { HttpError, num, str } from '../common.js'
 import { recordCaseEvent } from '../cases/events.js'
 import { enqueueJob } from '../jobs/queue.js'
+import { getBharosaSettings } from '../settings.js'
 import { runStructuringAgent, type StructuredFacts } from '../ai/structuringAgent.js'
 import { sendEmail } from '../comms/emailProvider.js'
 import { findOrCreateCitizenByPhone, loadCitizen, recordConsents, sha256, type CitizenRow } from './auth.js'
@@ -355,6 +356,10 @@ async function convertSubmission(
   const tracking = newTrackingToken()
   const category = categoryLabel ? await resolveIssueCategoryId(citizen.organization_id, categoryLabel) : null
   const shareExact = consentMap.get('location_exact') !== false
+  // AI-only flow: only complaints filed in the citizen app by an OTP-verified phone, and only when the org
+  // flag is on. The ticket remembers its flow; later flag changes never affect it.
+  const flowSettings = (await getBharosaSettings(citizen.organization_id)).flow
+  const aiFlow = flowSettings.aiOnly && opts.channel === 'web' && opts.phoneVerified
 
   await dbQuery(
     `UPDATE tickets SET
@@ -362,7 +367,9 @@ async function convertSubmission(
        language = $5, issue_location_source = $6, issue_location_precision_m = $7,
        reporter_location_text = $8, reporter_latitude = $9, reporter_longitude = $10,
        reporter_location_source = $11, reporter_location_precision_m = $12,
-       verification_status = 'in_verification', structured_facts_json = $13, citizen_confirmed_at = now(),
+       verification_status = CASE WHEN $18 = 'ai' THEN 'verified' ELSE 'in_verification' END,
+       needs_triage = CASE WHEN $18 = 'ai' THEN false ELSE needs_triage END, flow = $18,
+       structured_facts_json = $13, citizen_confirmed_at = now(),
        tracking_token_hash = $14, public_status_enabled = $15,
        public_use_consent_status = CASE WHEN $16 THEN 'granted' ELSE 'denied' END,
        critical_flag = critical_flag OR $17, updated_at = now()
@@ -379,6 +386,7 @@ async function convertSubmission(
       consentMap.get('public_status') === true,
       consentMap.get('media_use') === true,
       facts.severity === 'critical' || facts.safety_risk === true,
+      aiFlow ? 'ai' : 'human',
     ],
   )
 
@@ -431,12 +439,21 @@ async function convertSubmission(
     },
   })
 
-  await enqueueJob({
-    type: 'post_case_create',
-    orgId: citizen.organization_id,
-    payload: { ticket_id: ticketId, force_verification_call: !opts.phoneVerified },
-    idempotencyKey: `post_case_create:${ticketId}`,
-  })
+  if (aiFlow) {
+    await enqueueJob({
+      type: 'ai_case_review',
+      orgId: citizen.organization_id,
+      payload: { ticket_id: ticketId },
+      idempotencyKey: `ai_case_review:${ticketId}`,
+    })
+  } else {
+    await enqueueJob({
+      type: 'post_case_create',
+      orgId: citizen.organization_id,
+      payload: { ticket_id: ticketId, force_verification_call: !opts.phoneVerified },
+      idempotencyKey: `post_case_create:${ticketId}`,
+    })
+  }
 
   return {
     ticket_id: ticketId,

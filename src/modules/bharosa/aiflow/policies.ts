@@ -1,0 +1,51 @@
+import { dbQuery } from '@/lib/db.js'
+import type { AgentName } from '../ai/llm.js'
+
+export type FlowBot = Extract<AgentName, 'safety' | 'reviewer' | 'planner' | 'advisor' | 'tracker'>
+
+export interface BotPolicy {
+  /** 0 = built-in defaults (no row in ai_policies). */
+  version: number
+  rules: { acceptance?: string[]; never?: string[]; tone?: string }
+}
+
+const DEFAULTS: Record<FlowBot, BotPolicy['rules']> = {
+  safety: {
+    acceptance: [
+      'Flag anything where a person is in immediate danger, is being threatened or attacked, or the fix needs someone on site.',
+    ],
+    never: ['Never give medical, legal or police instructions beyond telling the citizen to call the national emergency number 112.'],
+  },
+  reviewer: {
+    acceptance: [
+      'A complaint is complete when it says WHAT the problem is and WHERE it is (area, street or landmark).',
+      'Ask only for facts that are missing; never ask for the same fact twice.',
+    ],
+    never: [
+      'Never promise a fix date, a named official, or any action by staff.',
+      'Never say a worker, officer or support person will visit or call at a set time.',
+    ],
+    tone: 'Polite, short, plain words. Reply in the citizen language.',
+  },
+  planner: {},
+  advisor: {},
+  tracker: {},
+}
+
+/** Active rules for a bot (latest active `ai_policies` row, else the built-in defaults). */
+export async function getActivePolicy(orgId: string, bot: FlowBot): Promise<BotPolicy> {
+  const res = await dbQuery<{ version: number; rules_json: BotPolicy['rules'] }>(
+    `SELECT version, rules_json FROM ai_policies WHERE organization_id = $1 AND bot = $2 AND active LIMIT 1`,
+    [orgId, bot],
+  )
+  const row = res.rows[0]
+  return row ? { version: row.version, rules: row.rules_json ?? {} } : { version: 0, rules: DEFAULTS[bot] }
+}
+
+export function renderRules(p: BotPolicy): string {
+  const lines: string[] = []
+  for (const a of p.rules.acceptance ?? []) lines.push(`- Rule: ${a}`)
+  for (const n of p.rules.never ?? []) lines.push(`- Forbidden: ${n}`)
+  if (p.rules.tone) lines.push(`- Tone: ${p.rules.tone}`)
+  return lines.join('\n')
+}

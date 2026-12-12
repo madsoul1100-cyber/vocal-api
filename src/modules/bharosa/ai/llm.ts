@@ -14,6 +14,14 @@ export type AgentName =
   | 'response_summary'
   | 'routing'
   | 'guide'
+  | 'safety'
+  | 'reviewer'
+  | 'planner'
+  | 'advisor'
+  | 'tracker'
+
+/** Bots of the AI-only flow: their runs also record tokens + cost. */
+const FLOW_AGENTS: ReadonlySet<AgentName> = new Set(['safety', 'reviewer', 'planner', 'advisor', 'tracker'])
 
 export function llmConfigured(): boolean {
   return !!process.env.OPENROUTER_API_KEY?.trim()
@@ -35,6 +43,8 @@ export interface AiRunContext {
 export interface LlmJsonArgs<S extends z.ZodTypeAny> extends AiRunContext {
   agent: AgentName
   promptVersion: string
+  /** Version of the active `ai_policies` rules injected into the prompt (for the audit trail). */
+  policyVersion?: number | null
   system: string
   user: string
   schema: S
@@ -47,8 +57,35 @@ export type LlmJsonResult<T> =
   | { ok: true; data: T; runId: string | null; model: string }
   | { ok: false; error: string; runId: string | null; model: string }
 
+interface RunUsage {
+  promptTokens: number | null
+  completionTokens: number | null
+  costUsd: number | null
+}
+
+/**
+ * Cost of a run in USD. Uses the provider's own figure when it returns one; otherwise a conservative
+ * estimate from token counts (override per 1M tokens with BHAROSA_COST_IN_PER_M / BHAROSA_COST_OUT_PER_M).
+ */
+export function estimateCostUsd(promptTokens: number | null, completionTokens: number | null): number | null {
+  if (promptTokens == null && completionTokens == null) return null
+  const inRate = Number(process.env.BHAROSA_COST_IN_PER_M ?? 0.5)
+  const outRate = Number(process.env.BHAROSA_COST_OUT_PER_M ?? 3)
+  return ((promptTokens ?? 0) * inRate + (completionTokens ?? 0) * outRate) / 1_000_000
+}
+
+function parseUsage(data: unknown): RunUsage {
+  const u = (data as { usage?: { prompt_tokens?: unknown; completion_tokens?: unknown; cost?: unknown } } | null)?.usage
+  const p = typeof u?.prompt_tokens === 'number' ? u.prompt_tokens : null
+  const c = typeof u?.completion_tokens === 'number' ? u.completion_tokens : null
+  const cost = typeof u?.cost === 'number' ? u.cost : estimateCostUsd(p, c)
+  return { promptTokens: p, completionTokens: c, costUsd: cost }
+}
+
 async function recordRun(args: {
   ctx: AiRunContext
+  policyVersion?: number | null
+  usage?: RunUsage
   agent: AgentName
   model: string
   promptVersion: string
@@ -61,8 +98,9 @@ async function recordRun(args: {
   try {
     const res = await dbQuery<{ id: string }>(
       `INSERT INTO ai_runs (organization_id, ticket_id, submission_id, agent, model, prompt_version, language,
-                            input_refs_json, output_json, status, confidence, latency_ms, error)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING id`,
+                            input_refs_json, output_json, status, confidence, latency_ms, error,
+                            policy_version, prompt_tokens, completion_tokens, cost_usd)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
       [
         args.ctx.orgId,
         args.ctx.ticketId ?? null,
@@ -77,6 +115,10 @@ async function recordRun(args: {
         args.confidence ?? null,
         args.latencyMs,
         args.error ?? null,
+        args.policyVersion ?? null,
+        args.usage?.promptTokens ?? null,
+        args.usage?.completionTokens ?? null,
+        args.usage?.costUsd ?? null,
       ],
     )
     return res.rows[0]?.id ?? null
@@ -123,6 +165,7 @@ export async function llmJson<S extends z.ZodTypeAny>(args: LlmJsonArgs<S>): Pro
   }
 
   let raw: unknown
+  let usage: RunUsage | undefined
   try {
     const payload: Record<string, unknown> = {
       model,
@@ -136,6 +179,8 @@ export async function llmJson<S extends z.ZodTypeAny>(args: LlmJsonArgs<S>): Pro
     }
     // Guide classification uses tiny token limits; hidden thinking tokens would eat them and return empty JSON.
     if (args.agent === 'guide') payload.reasoning = { enabled: false }
+    // AI-only flow bots: ask the provider to report cost so the daily budget cap is accurate.
+    if (FLOW_AGENTS.has(args.agent)) payload.usage = { include: true }
     const post = (body: Record<string, unknown>) =>
       fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
         method: 'POST',
@@ -157,6 +202,7 @@ export async function llmJson<S extends z.ZodTypeAny>(args: LlmJsonArgs<S>): Pro
       throw new Error(`OpenRouter ${res.status}: ${body.slice(0, 300)}`)
     }
     const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
+    usage = parseUsage(data)
     const content = data.choices?.[0]?.message?.content ?? ''
     if (!content.trim()) throw new Error('Empty AI response')
     raw = extractJson(content)
@@ -164,6 +210,7 @@ export async function llmJson<S extends z.ZodTypeAny>(args: LlmJsonArgs<S>): Pro
     const error = err instanceof Error ? err.message : String(err)
     const runId = await recordRun({
       ctx: args, agent: args.agent, model, promptVersion: args.promptVersion,
+      policyVersion: args.policyVersion, usage,
       status: 'failed', latencyMs: Date.now() - started, error,
     })
     return { ok: false, error, runId, model }
@@ -174,6 +221,7 @@ export async function llmJson<S extends z.ZodTypeAny>(args: LlmJsonArgs<S>): Pro
     const error = `Schema validation failed: ${parsed.error.message.slice(0, 500)}`
     const runId = await recordRun({
       ctx: args, agent: args.agent, model, promptVersion: args.promptVersion,
+      policyVersion: args.policyVersion, usage,
       status: 'invalid_output', output: raw, latencyMs: Date.now() - started, error,
     })
     return { ok: false, error, runId, model }
@@ -185,6 +233,7 @@ export async function llmJson<S extends z.ZodTypeAny>(args: LlmJsonArgs<S>): Pro
       : null
   const runId = await recordRun({
     ctx: args, agent: args.agent, model, promptVersion: args.promptVersion,
+    policyVersion: args.policyVersion, usage,
     status: 'succeeded', output: parsed.data, confidence, latencyMs: Date.now() - started,
   })
   return { ok: true, data: parsed.data, runId, model }

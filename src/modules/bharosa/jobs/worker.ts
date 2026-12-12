@@ -14,6 +14,7 @@ import { notifyCitizen } from '../comms/citizenNotify.js'
 import { summarizeInboundReply } from '../ai/responseSummaryAgent.js'
 import { refreshDueFeeds } from '../feed/feed.js'
 import { processEmailSubmission } from '../citizen/submissions.js'
+import { runCaseReview } from '../aiflow/orchestrator.js'
 
 type Handler = (job: JobRow) => Promise<unknown>
 
@@ -80,6 +81,7 @@ async function maybeGeneratePlan(job: JobRow) {
 const HANDLERS: Record<JobType, Handler> = {
   structure_submission: (job) => processEmailSubmission(need(job, 'submission_id')),
   post_case_create: postCaseCreate,
+  ai_case_review: (job) => runCaseReview(needOrg(job), need(job, 'ticket_id')),
   verification_call: async (job) =>
     typeof job.payload.check_id === 'string'
       ? retryAutomatedCall(job.payload.check_id)

@@ -1,0 +1,200 @@
+import { dbQuery, getPool } from '@/lib/db.js'
+import { updateTicketStage } from '@/services/ticketService.js'
+import { recordCaseEvent } from '../cases/events.js'
+import { createEscalation, type EscalationTrigger } from '../cases/escalations.js'
+import { getBharosaSettings } from '../settings.js'
+import { budgetExceeded } from './budget.js'
+import { runReviewerBot, runSafetyBot, type CaseContext } from './bots.js'
+
+type Lang = 'te' | 'en'
+
+const SUPPORT_NOTIFIED = {
+  en: 'Customer support has been notified and will contact you. I am an AI assistant and cannot do more on this one.',
+  te: 'కస్టమర్ సపోర్ట్ బృందానికి సమాచారం పంపబడింది, వారు మిమ్మల్ని సంప్రదిస్తారు. నేను AI సహాయకుడిని, దీనిపై నేను ఇంకేమీ చేయలేను.',
+}
+const EMERGENCY_LINE = {
+  en: ' If anyone is in danger right now, call 112 immediately.',
+  te: ' ఎవరికైనా ప్రమాదం ఉంటే వెంటనే 112 కు కాల్ చేయండి.',
+}
+const AI_TROUBLE = {
+  en: 'I could not finish reviewing your complaint right now. Customer support has been notified and will contact you.',
+  te: 'ప్రస్తుతం మీ ఫిర్యాదును సమీక్షించలేకపోయాను. కస్టమర్ సపోర్ట్ బృందానికి సమాచారం పంపబడింది, వారు మిమ్మల్ని సంప్రదిస్తారు.',
+}
+
+/** Max reviewer follow-up rounds before the case goes to a person. */
+const MAX_REVIEW_ROUNDS = 3
+
+export async function postFlowMessage(a: {
+  orgId: string
+  ticketId: string
+  role: 'bot' | 'citizen' | 'system' | 'support'
+  bot?: 'safety' | 'reviewer' | 'planner' | 'advisor' | 'tracker' | 'outreach' | null
+  body: string
+  language?: string | null
+  attachments?: unknown[]
+  aiRunId?: string | null
+}): Promise<string> {
+  const res = await dbQuery<{ id: string }>(
+    `INSERT INTO case_ai_messages (organization_id, ticket_id, role, bot, body, language, attachments_json, ai_run_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    [a.orgId, a.ticketId, a.role, a.bot ?? null, a.body, a.language ?? null, JSON.stringify(a.attachments ?? []), a.aiRunId ?? null],
+  )
+  return res.rows[0].id
+}
+
+interface TicketRow {
+  id: string
+  flow: string
+  stage: string
+  language: string | null
+  title: string | null
+  normalized_summary: string | null
+  original_issue_text: string | null
+  location_text: string | null
+  category_name: string | null
+  citizen_id: string | null
+}
+
+async function loadContext(orgId: string, ticketId: string): Promise<{ t: TicketRow; ctx: CaseContext } | null> {
+  const res = await dbQuery<TicketRow>(
+    `SELECT t.id, t.flow, t.stage, t.language, t.title, t.normalized_summary, t.original_issue_text, t.location_text,
+            c.name AS category_name, t.citizen_id
+     FROM tickets t LEFT JOIN issue_categories c ON c.id = t.category_id
+     WHERE t.id = $1 AND t.organization_id = $2`,
+    [ticketId, orgId],
+  )
+  const t = res.rows[0]
+  if (!t) return null
+  const lang: Lang = t.language === 'en' ? 'en' : 'te'
+  const [msgs, ev, dup] = await Promise.all([
+    dbQuery<{ role: string; body: string }>(
+      `SELECT role, body FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at LIMIT 40`, [ticketId]),
+    dbQuery<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ticket_attachments WHERE ticket_id = $1`, [ticketId]),
+    t.citizen_id
+      ? dbQuery<{ ticket_number: string; title: string | null }>(
+          // Same citizen, still open, similar text in the last 14 days.
+          `SELECT ticket_number, title FROM tickets
+           WHERE organization_id = $1 AND citizen_id = $2 AND id <> $3 AND stage <> 'closed'
+             AND created_at > now() - interval '14 days'
+             AND similarity(COALESCE(normalized_summary, original_issue_text, ''), $4) > 0.5
+           ORDER BY created_at DESC LIMIT 1`,
+          [orgId, t.citizen_id, ticketId, t.normalized_summary ?? t.original_issue_text ?? ''],
+        )
+      : Promise.resolve({ rows: [] as Array<{ ticket_number: string; title: string | null }> }),
+  ])
+  return {
+    t,
+    ctx: {
+      orgId, ticketId, language: lang, title: t.title, summary: t.normalized_summary, issueText: t.original_issue_text,
+      locationText: t.location_text, category: t.category_name, evidenceCount: Number(ev.rows[0]?.n ?? 0),
+      thread: msgs.rows, possibleDuplicate: dup.rows[0] ?? null,
+    },
+  }
+}
+
+/** Hand the case to customer support: escalation + a citizen message + (optionally) a status change. */
+async function handToSupport(a: {
+  orgId: string; ticketId: string; lang: Lang; trigger: EscalationTrigger; reason: string; message: string
+  subStatus?: string; bot?: 'safety' | 'reviewer'; aiRunId?: string | null
+}) {
+  await createEscalation({
+    orgId: a.orgId, ticketId: a.ticketId, target: 'gro', trigger: a.trigger, reason: a.reason,
+    createdByAgent: a.bot ?? 'ai_flow', dedupeKey: `aiflow:${a.trigger}:${a.ticketId}`,
+  })
+  await postFlowMessage({ orgId: a.orgId, ticketId: a.ticketId, role: 'system', body: a.message, language: a.lang, aiRunId: a.aiRunId })
+  if (a.subStatus) {
+    const stage = a.subStatus === 'critical_immediate_attention' ? 'to_do' : 'on_hold'
+    await updateTicketStage(a.ticketId, stage, a.subStatus, null, `AI flow: ${a.reason}`.slice(0, 500), true)
+  }
+}
+
+/** One locked review pass for an AI-flow ticket. Safe to call again for the same ticket. */
+export async function runCaseReview(orgId: string, ticketId: string): Promise<Record<string, unknown>> {
+  const client = await getPool().connect()
+  try {
+    const lock = await client.query<{ ok: boolean }>(`SELECT pg_try_advisory_lock(hashtext($1)) AS ok`, [`aiflow:${ticketId}`])
+    if (!lock.rows[0]?.ok) return { skipped: 'already_running' }
+    try {
+      return await reviewLocked(orgId, ticketId)
+    } finally {
+      await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [`aiflow:${ticketId}`])
+    }
+  } finally {
+    client.release()
+  }
+}
+
+async function reviewLocked(orgId: string, ticketId: string): Promise<Record<string, unknown>> {
+  const loaded = await loadContext(orgId, ticketId)
+  if (!loaded) return { skipped: 'ticket_not_found' }
+  const { t, ctx } = loaded
+  if (t.flow !== 'ai') return { skipped: 'not_ai_flow' }
+  if (t.stage === 'closed') return { skipped: 'closed' }
+  const lang = ctx.language
+  const { flow } = await getBharosaSettings(orgId)
+
+  if (await budgetExceeded(orgId, flow.dailyBudgetUsd)) {
+    await handToSupport({ orgId, ticketId, lang, trigger: 'ai_budget_cap', reason: 'Daily AI budget reached', message: AI_TROUBLE[lang] })
+    return { handed_to_support: 'budget_cap' }
+  }
+
+  // Two tries per bot; two failures hand the case to a person (never leave the citizen waiting in silence).
+  const safety = await retry(() => runSafetyBot(ctx))
+  if (!safety.ok) {
+    await handToSupport({ orgId, ticketId, lang, trigger: 'ai_failure', reason: `Safety bot failed: ${safety.error}`.slice(0, 500), message: AI_TROUBLE[lang], bot: 'safety' })
+    return { handed_to_support: 'safety_failed' }
+  }
+  if (safety.data.verdict === 'needs_human') {
+    const emergency = safety.data.category === 'emergency' || safety.data.category === 'violence'
+    await handToSupport({
+      orgId, ticketId, lang, trigger: 'ai_needs_human', reason: `${safety.data.category}: ${safety.data.reason}`.slice(0, 500),
+      message: SUPPORT_NOTIFIED[lang] + (emergency ? EMERGENCY_LINE[lang] : ''),
+      subStatus: emergency ? 'critical_immediate_attention' : 'unsafe_to_intervene', bot: 'safety', aiRunId: safety.runId,
+    })
+    return { handed_to_support: safety.data.category }
+  }
+
+  const review = await retry(() => runReviewerBot(ctx))
+  if (!review.ok) {
+    await handToSupport({ orgId, ticketId, lang, trigger: 'ai_failure', reason: `Reviewer bot failed: ${review.error}`.slice(0, 500), message: AI_TROUBLE[lang], bot: 'reviewer' })
+    return { handed_to_support: 'reviewer_failed' }
+  }
+  const r = review.data
+  const reply = r.reply[lang] || r.reply.en
+  const questions = r.questions.map((q) => (lang === 'en' ? q.question_en : q.question_te))
+  const body = [reply, ...questions.filter((q) => !reply.includes(q)).map((q) => `- ${q}`)].join('\n')
+
+  await recordCaseEvent({
+    orgId, ticketId, type: 'ai_review', actorType: 'ai_agent', actorLabel: 'reviewer', visibility: 'internal',
+    reason: r.reason, data: { decision: r.decision, confidence: r.confidence, ai_run_id: review.runId },
+  })
+
+  switch (r.decision) {
+    case 'accept':
+    case 'out_of_scope':
+    case 'duplicate':
+      await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })
+      break
+    case 'likely_fake':
+      await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })
+      await handToSupport({ orgId, ticketId, lang, trigger: 'ai_likely_fake', reason: r.reason || 'Likely fake or abusive', message: SUPPORT_NOTIFIED[lang], subStatus: 'suspected_fake_spam_review', bot: 'reviewer', aiRunId: review.runId })
+      return { decision: r.decision, handed_to_support: 'likely_fake' }
+    case 'need_info': {
+      const rounds = Number((await dbQuery<{ n: string }>(
+        `SELECT COUNT(*)::text AS n FROM case_ai_messages WHERE ticket_id = $1 AND bot = 'reviewer'`, [ticketId])).rows[0]?.n ?? 0)
+      if (rounds >= MAX_REVIEW_ROUNDS) {
+        await handToSupport({ orgId, ticketId, lang, trigger: 'ai_rounds_exhausted', reason: 'Reviewer still needs information after the maximum rounds', message: SUPPORT_NOTIFIED[lang], bot: 'reviewer', aiRunId: review.runId })
+        return { decision: r.decision, handed_to_support: 'rounds_exhausted' }
+      }
+      await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })
+      await updateTicketStage(ticketId, 'on_hold', r.needs_evidence ? 'awaiting_documents_evidence' : 'awaiting_citizen_response', null, 'AI reviewer asked the citizen for more details', true)
+      break
+    }
+  }
+  return { decision: r.decision, confidence: r.confidence }
+}
+
+async function retry<T extends { ok: boolean }>(fn: () => Promise<T>): Promise<T> {
+  const first = await fn()
+  return first.ok ? first : fn()
+}

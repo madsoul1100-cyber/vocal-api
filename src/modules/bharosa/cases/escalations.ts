@@ -10,6 +10,11 @@ export type EscalationTrigger =
   | 'citizen_reopen'
   | 'manual'
   | 'task_overdue'
+  | 'ai_needs_human'
+  | 'ai_failure'
+  | 'ai_budget_cap'
+  | 'ai_likely_fake'
+  | 'ai_rounds_exhausted'
 
 /**
  * Open an escalation. `dedupeKey` keeps sweeps idempotent: at most one open
