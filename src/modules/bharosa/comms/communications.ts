@@ -608,11 +608,18 @@ export async function recordProviderEvent(args: {
     }
     if (comm.ticket_id) {
       await dbQuery(`UPDATE tickets SET routing_status = 'bounced' WHERE id = $1`, [comm.ticket_id])
-      await createEscalation({
+      // AI-flow cases: an `aiflow:` key makes the support alert and re-alert sweeps pick it up, and the citizen is told.
+      const authority = await import('../aiflow/authority.js')
+      const ai = await authority.isAiTicket(comm.ticket_id)
+      const escId = await createEscalation({
         orgId: comm.organization_id, ticketId: comm.ticket_id, communicationId: comm.id, target: 'gro', trigger: 'bounce',
         reason: `Email to ${[...bounced].join(', ') || 'authority'} bounced. Correct the contact and resend.`,
-        createdByAgent: 'delivery', dedupeKey: `bounce:${comm.id}`,
+        createdByAgent: 'delivery', dedupeKey: `${ai ? 'aiflow:' : ''}bounce:${comm.id}`,
       })
+      if (ai && escId) {
+        const to = comm.recipients_json.find((r) => r.kind === 'to')
+        await authority.tellCitizenAuthorityTrouble(comm.organization_id, comm.ticket_id, 'bounce', to?.office ?? to?.name ?? null)
+      }
     }
   }
   return { matched: true }

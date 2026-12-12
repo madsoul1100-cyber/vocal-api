@@ -5,6 +5,7 @@ import { createDraftCommunication, resolveRecipients, type CommunicationRow } fr
 import { findEscalationContact } from '../directory/routing.js'
 import { realertStaleAiEscalations } from '../aiflow/alerts.js'
 import { followUpQuietAiCases } from '../aiflow/followups.js'
+import { isAiTicket, tellCitizenAuthorityTrouble } from '../aiflow/authority.js'
 
 async function threadText(threadKey: string | null): Promise<string | null> {
   if (!threadKey) return null
@@ -44,7 +45,11 @@ export async function sweepFollowUps(orgId: string): Promise<{ drafted: number; 
     const closed = await dbQuery(`SELECT 1 FROM tickets WHERE id = $1 AND stage = 'closed'`, [comm.ticket_id])
     if (closed.rowCount) continue
     const prior = await threadText(comm.thread_key)
+    const ai = await isAiTicket(comm.ticket_id)
     const approvalBy = comm.approval_by === 'citizen' ? 'citizen' : 'staff'
+    const office = comm.recipients_json.find((r) => r.kind === 'to')?.office ?? comm.recipients_json.find((r) => r.kind === 'to')?.name ?? null
+    // AI-flow keys start with `aiflow:` so the support alert sweeps pick them up.
+    const key = (k: string) => (ai ? `aiflow:${k}` : k)
 
     if (comm.follow_up_count < settings.followUp.intervalsHours.length) {
       try {
@@ -58,7 +63,7 @@ export async function sweepFollowUps(orgId: string): Promise<{ drafted: number; 
         await createEscalation({
           orgId, ticketId: comm.ticket_id, communicationId: comm.id, target: 'gro', trigger: 'no_reply',
           reason: `No reply from authority; follow-up could not be drafted: ${err instanceof Error ? err.message : String(err)}`,
-          createdByAgent: 'follow_up_agent', dedupeKey: `followup_failed:${comm.id}`,
+          createdByAgent: 'follow_up_agent', dedupeKey: key(`followup_failed:${comm.id}`),
         })
       }
       continue
@@ -74,7 +79,8 @@ export async function sweepFollowUps(orgId: string): Promise<{ drafted: number; 
       })
       const draft = await createDraftCommunication({
         orgId, ticketId: comm.ticket_id, taskId: comm.task_id, format: 'escalation_email', recipients,
-        language: comm.language === 'te' ? 'te' : 'en', approvalBy: 'staff',
+        // In the AI flow nobody on staff reviews this: the citizen approves it like their other authority mail.
+        language: comm.language === 'te' ? 'te' : 'en', approvalBy: ai ? 'citizen' : 'staff',
         escalationLevel: comm.escalation_level + 1, priorThread: prior,
       })
       await createEscalation({
@@ -83,12 +89,14 @@ export async function sweepFollowUps(orgId: string): Promise<{ drafted: number; 
         reason: `No reply after ${comm.follow_up_count} follow-ups. Escalation email to ${higher.contact_name} drafted for approval.`,
         createdByAgent: 'escalation_agent', dedupeKey: `authority_escalation:${comm.thread_key ?? comm.id}`,
       })
+      if (ai) await tellCitizenAuthorityTrouble(orgId, comm.ticket_id, 'silent_escalated', office)
     } else {
-      await createEscalation({
+      const escId = await createEscalation({
         orgId, ticketId: comm.ticket_id, taskId: comm.task_id, communicationId: comm.id, target: 'gro', trigger: 'no_reply',
         reason: `No reply after ${comm.follow_up_count} follow-ups and no higher authority with email in the directory. GRO decision needed.`,
-        createdByAgent: 'escalation_agent', dedupeKey: `no_reply_gro:${comm.thread_key ?? comm.id}`,
+        createdByAgent: 'escalation_agent', dedupeKey: key(`no_reply_gro:${comm.thread_key ?? comm.id}`),
       })
+      if (ai && escId) await tellCitizenAuthorityTrouble(orgId, comm.ticket_id, 'silent_support', office)
     }
     escalated++
   }

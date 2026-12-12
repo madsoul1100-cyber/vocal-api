@@ -1226,3 +1226,57 @@ describe('review fixes: edits, ownership and double taps', () => {
     await cleanup()
   })
 })
+
+describe('authority email trouble (bounce / silence)', () => {
+  const sentMail = async (ticketId: string, extra = '') => {
+    const id = (await q<{ id: string }>(
+      `INSERT INTO communications (organization_id, ticket_id, channel, direction, purpose, status, approval_by, language, subject, body, recipients_json, delivery_mode, created_by_citizen_id, provider_message_id, sent_at, thread_key)
+       VALUES ($1,$2,'email','outbound','authority_complaint','sent','citizen','en','Light','Please repair',$3::jsonb,'platform',$4,$5,now(),$5) RETURNING id`,
+      [orgId, ticketId, '[{"name":"Officer","office":"Electricity Dept","email":"office@example.gov","kind":"to"}]', citizenId, `msg-${Math.random().toString(36).slice(2)}${extra}`]))[0].id
+    return id
+  }
+  const messages = (ticketId: string) => q<{ role: string; body: string }>(`SELECT role, body FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at`, [ticketId])
+  const escalations = (ticketId: string) => q<{ dedupe_key: string }>(`SELECT dedupe_key FROM escalations WHERE ticket_id = $1`, [ticketId])
+
+  it('a bounce on an AI case tells the citizen once and alerts support', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    const c = await sentMail(id)
+    const mid = (await q<{ provider_message_id: string }>(`SELECT provider_message_id FROM communications WHERE id = $1`, [c]))[0].provider_message_id
+    await comms.recordProviderEvent({ provider: 'ses', providerMessageId: mid, eventType: 'bounced', bouncedRecipients: ['office@example.gov'], providerEventId: 'e1' })
+    await comms.recordProviderEvent({ provider: 'ses', providerMessageId: mid, eventType: 'bounced', bouncedRecipients: ['office@example.gov'], providerEventId: 'e2' })
+    const msgs = (await messages(id)).filter((m) => m.role === 'bot' && m.body.includes('could not be delivered'))
+    assert.equal(msgs.length, 1, 'the citizen is told once, even if the webhook repeats')
+    assert.ok(msgs[0].body.includes('Electricity Dept'))
+    assert.ok((await escalations(id)).some((e) => e.dedupe_key === `aiflow:bounce:${c}`), 'the aiflow: key lets the support alert sweep see it')
+  })
+
+  it('a bounce on a human-flow case stays as before (no thread message, old key)', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    await q(`UPDATE tickets SET flow = 'human' WHERE id = $1`, [id])
+    const c = await sentMail(id)
+    const mid = (await q<{ provider_message_id: string }>(`SELECT provider_message_id FROM communications WHERE id = $1`, [c]))[0].provider_message_id
+    await comms.recordProviderEvent({ provider: 'ses', providerMessageId: mid, eventType: 'bounced', bouncedRecipients: ['office@example.gov'], providerEventId: 'e3' })
+    assert.equal((await messages(id)).length, 0)
+    assert.deepEqual((await escalations(id)).map((e) => e.dedupe_key), [`bounce:${c}`])
+  })
+
+  it('a silent authority with no senior contact goes to support and the citizen is told', async () => {
+    reset()
+    const { sweepFollowUps } = await import('../src/modules/bharosa/cases/sweeps.js')
+    const id = await newTicket()
+    const c = await sentMail(id)
+    await q(`UPDATE communications SET next_follow_up_at = now() - interval '1 hour', follow_up_count = 99 WHERE id = $1`, [c])
+    const res = await sweepFollowUps(orgId)
+    assert.equal(res.escalated, 1)
+    assert.ok((await escalations(id)).some((e) => e.dedupe_key.startsWith('aiflow:no_reply_gro:')))
+    assert.ok((await messages(id)).some((m) => m.body.includes('has not replied')))
+    // a second sweep must not repeat itself
+    await q(`UPDATE communications SET next_follow_up_at = now() - interval '1 hour' WHERE id = $1`, [c])
+    await sweepFollowUps(orgId)
+    assert.equal((await messages(id)).filter((m) => m.body.includes('has not replied')).length, 1)
+  })
+})
