@@ -12,7 +12,7 @@ export interface BotPolicy {
 const DEFAULTS: Record<FlowBot, BotPolicy['rules']> = {
   safety: {
     acceptance: [
-      'Flag anything where a person is in immediate danger, is being threatened or attacked, or the fix needs someone on site.',
+      'Flag anything where a person is in immediate danger, is being threatened or attacked, or asks for a person. A repair that needs a crew on site is NOT a reason to flag.',
     ],
     never: ['Never give medical, legal or police instructions beyond telling the citizen to call the national emergency number 112.'],
   },

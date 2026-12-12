@@ -148,7 +148,7 @@ function extractJson(text: string): unknown {
     const start = trimmed.indexOf('{')
     const end = trimmed.lastIndexOf('}')
     if (start >= 0 && end > start) return JSON.parse(trimmed.slice(start, end + 1))
-    throw new Error('Model did not return JSON')
+    throw new Error(`Model did not return JSON (starts: ${trimmed.slice(0, 120).replace(/\s+/g, ' ')})`)
   }
 }
 
@@ -178,8 +178,9 @@ export async function llmJson<S extends z.ZodTypeAny>(args: LlmJsonArgs<S>): Pro
       max_tokens: args.maxTokens ?? 1500,
       response_format: { type: 'json_object' },
     }
-    // Guide classification uses tiny token limits; hidden thinking tokens would eat them and return empty JSON.
-    if (args.agent === 'guide') payload.reasoning = { enabled: false }
+    // Guide classification and the flow bots use small token limits and structured JSON: hidden thinking tokens would eat
+    // the budget and cut the JSON off (seen on gemini-3.8-flash: the Safety bot failed its first attempt about half the time).
+    if (args.agent === 'guide' || FLOW_AGENTS.has(args.agent)) payload.reasoning = { enabled: false }
     // AI-only flow bots: ask the provider to report cost so the daily budget cap is accurate.
     if (FLOW_AGENTS.has(args.agent)) payload.usage = { include: true }
     const post = (body: Record<string, unknown>) =>

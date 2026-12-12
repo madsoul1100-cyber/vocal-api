@@ -33,6 +33,6 @@ JSON shape: {"reply":"","needs_human":false,"reason":""}`
   const user = `${fence('citizen_text', `Title: ${c.title ?? '(none)'}\nSummary: ${c.summary ?? '(none)'}`)}\nCase facts:\n${facts}\nConversation:\n${thread}`
   return llmJson({
     agent: 'tracker', promptVersion: 'tracker.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId,
-    language: c.language, system, user, schema: TrackerSchema, temperature: 0.2, maxTokens: 700,
+    language: c.language, system, user, schema: TrackerSchema, temperature: 0.2, maxTokens: 1500,
   })
 }

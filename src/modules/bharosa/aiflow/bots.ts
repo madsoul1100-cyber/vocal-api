@@ -58,9 +58,11 @@ export async function runSafetyBot(c: CaseContext) {
   const policy = await getActivePolicy(c.orgId, 'safety')
   const system = `You are the Safety check of Bharosa AI, an AI assistant that handles civic complaints in Telangana, India.
 Decide if this complaint must go to a human customer-support person instead of being handled by AI.
-needs_human = emergency (fire, flood, electrocution, collapse, someone injured or trapped), violence or threats, or a problem that
-can only be fixed by someone physically visiting. ok = everything else (the AI can review and advise).
-When unsure, choose needs_human.
+needs_human = emergency (fire, flood, electrocution, a fallen or sparking wire, building collapse, someone injured or trapped), violence or
+threats against a person, or the citizen says they were harmed or asks to speak to a person.
+ok = every ordinary civic complaint, INCLUDING problems that need a repair crew on site (street lights, potholes, leaking pipes, garbage,
+water supply, ration shops): fixing those is the authority's job, and the AI's job is to review, plan and follow up.
+When you are unsure whether a person is in danger, choose needs_human. Otherwise choose ok.
 
 ${UNTRUSTED_NOTE}
 ${renderRules(policy)}
@@ -73,7 +75,7 @@ JSON shape: {"verdict":"ok|needs_human","category":"emergency|violence|field_wor
   ].filter(Boolean).join('\n\n'))
   return llmJson({
     agent: 'safety', promptVersion: 'safety.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId,
-    language: c.language, system, user, schema: SafetySchema, temperature: 0, maxTokens: 400,
+    language: c.language, system, user, schema: SafetySchema, temperature: 0, maxTokens: 600,
   })
 }
 
@@ -121,6 +123,6 @@ Conversation so far:
 ${thread || '(none)'}`
   return llmJson({
     agent: 'reviewer', promptVersion: 'reviewer.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId, inputRefs: { kb: kb.ids },
-    language: c.language, system, user, schema: ReviewSchema, temperature: 0.1, maxTokens: 900,
+    language: c.language, system, user, schema: ReviewSchema, temperature: 0.1, maxTokens: 2500, // en + te replies: Telugu script costs many tokens
   })
 }
