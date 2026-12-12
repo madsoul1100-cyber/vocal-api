@@ -482,3 +482,56 @@ describe('confirm: which flow a new complaint gets', () => {
     assert.equal((await q(`SELECT 1 FROM submissions WHERE ticket_id = $1`, [a.ticket_id])).length, 1)
   })
 })
+
+describe('reopen and the evidence success path', () => {
+  it('reopening an AI case goes back to the bots (two rounds), then to support', async () => {
+    reset()
+    const { reopenCase } = await import('../src/modules/bharosa/citizen/cases.js')
+    script.reviewer = [{ ...ACCEPT, decision: 'out_of_scope' }]
+    const id = await newTicket()
+    await orch.runCaseReview(orgId, id)
+    assert.equal((await q<{ stage: string }>(`SELECT stage FROM tickets WHERE id = $1`, [id]))[0].stage, 'closed')
+
+    await reopenCase(citizenRow(citizenId), id, { reason: 'This is a real drain problem, please check again' })
+    const t = (await q<{ stage: string; outcome: string | null; closed_at: string | null; reopened_count: number }>(`SELECT stage, outcome, closed_at, reopened_count FROM tickets WHERE id = $1`, [id]))[0]
+    assert.deepEqual({ stage: t.stage, outcome: t.outcome, closed_at: t.closed_at, n: t.reopened_count }, { stage: 'in_progress', outcome: null, closed_at: null, n: 1 })
+    assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND trigger_type = 'citizen_reopen'`, [id])).length, 0, 'no human escalation on the first AI retry')
+    assert.equal((await q(`SELECT 1 FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])).length, 1)
+
+    // the bots pick it up again and see the reason
+    script.reviewer = [ACCEPT]
+    assert.equal((await orch.runCaseReview(orgId, id)).decision, 'accept')
+    assert.match(calls.filter((c) => c.agent === 'reviewer').at(-1)!.user, /real drain problem/)
+
+    // after two AI retries the old route (support escalation) applies
+    await q(`UPDATE tickets SET stage = 'closed', closed_at = now(), reopened_count = 2 WHERE id = $1`, [id])
+    await reopenCase(citizenRow(citizenId), id, { reason: 'Still not fixed' })
+    assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND trigger_type = 'citizen_reopen'`, [id])).length, 1)
+    await q(`DELETE FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])
+  })
+
+  it('evidence success path against local S3: upload, verify type from S3, attach, notify the bots', async () => {
+    reset()
+    const id = await newTicket()
+    const bytes = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBD', 'base64')
+    const up = (await thread.issueThreadEvidenceUploadUrl(citizenRow(citizenId), id, { file_name: 'drain.jpg', mime_type: 'image/jpeg', file_size_bytes: bytes.length })) as { upload_url: string; storage_path: string; headers: Record<string, string> }
+    assert.match(up.upload_url, /^http:\/\/(localhost|127\.0\.0\.1):4566\//, 'upload must go to local Floci only')
+    const put = await fetch(up.upload_url, { method: 'PUT', headers: up.headers, body: bytes })
+    assert.ok(put.ok, `PUT ${put.status}`)
+
+    // a different specific type than what S3 stored is refused
+    await assert.rejects(() => thread.completeThreadEvidence(citizenRow(citizenId), id, { storage_path: up.storage_path, file_name: 'drain.jpg', mime_type: 'application/pdf' }), /does not match/)
+
+    const done = await thread.completeThreadEvidence(citizenRow(citizenId), id, { storage_path: up.storage_path, file_name: 'drain.jpg', mime_type: 'image/jpeg' })
+    assert.ok(done.id)
+    const att = (await q<{ mime_type: string; attachment_type: string; file_size_bytes: string; visibility: string }>(`SELECT mime_type, attachment_type, file_size_bytes, visibility FROM ticket_attachments WHERE ticket_id = $1`, [id]))[0]
+    assert.deepEqual({ ...att, file_size_bytes: Number(att.file_size_bytes) }, { mime_type: 'image/jpeg', attachment_type: 'image', file_size_bytes: bytes.length, visibility: 'citizen' })
+    const t = await thread.getThread(citizenRow(citizenId), id)
+    assert.equal(t.messages.at(-1)?.role, 'citizen')
+    assert.equal((await q(`SELECT 1 FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])).length, 1)
+    // the bot now counts the file
+    await orch.runCaseReview(orgId, id)
+    assert.match(calls.find((c) => c.agent === 'reviewer')!.user, /attached: 1/)
+    await q(`DELETE FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])
+  })
+})

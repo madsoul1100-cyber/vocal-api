@@ -16,6 +16,8 @@ import {
 } from '../cases/events.js'
 import { createEscalation } from '../cases/escalations.js'
 import { postMessage } from '../aiflow/thread.js'
+import { postFlowMessage } from '../aiflow/orchestrator.js'
+import { enqueueJob } from '../jobs/queue.js'
 import { suggestAuthorities } from '../directory/routing.js'
 import {
   citizenView,
@@ -328,15 +330,23 @@ export async function reopenCase(citizen: CitizenRow, ticketId: string, body: Re
   const reason = str(body.reason, 2000)
   if (!reason) throw new HttpError(400, 'Tell us why the issue is not resolved')
 
+  // AI-flow cases get two more rounds with the bots before a person is involved.
+  const flow = (await dbQuery<{ flow: string }>(`SELECT flow FROM tickets WHERE id = $1`, [t.id])).rows[0]?.flow
+  const aiRetry = flow === 'ai' && t.reopened_count < 2
   await dbQuery(
-    `UPDATE tickets SET reopened_count = reopened_count + 1, needs_triage = true, closed_at = NULL, outcome = NULL WHERE id = $1`,
-    [t.id],
+    `UPDATE tickets SET reopened_count = reopened_count + 1, needs_triage = $2, closed_at = NULL, outcome = NULL WHERE id = $1`,
+    [t.id, !aiRetry],
   )
-  await updateTicketStage(t.id, 'to_do', 'new_awaiting_triage', null, `Reopened by citizen: ${reason}`, true)
+  await updateTicketStage(t.id, aiRetry ? 'in_progress' : 'to_do', aiRetry ? 'citizen_contacted' : 'new_awaiting_triage', null, `Reopened by citizen: ${reason}`, true)
   await recordCaseEvent({
     orgId: t.organization_id, ticketId: t.id, type: 'case_reopened', actorType: 'citizen', actorCitizenId: citizen.id,
-    visibility: 'citizen', reason, data: { reopened_count: t.reopened_count + 1 },
+    visibility: 'citizen', reason, data: { reopened_count: t.reopened_count + 1, ai_retry: aiRetry },
   })
+  if (aiRetry) {
+    const id = await postFlowMessage({ orgId: t.organization_id, ticketId: t.id, role: 'citizen', body: reason, language: t.language })
+    await enqueueJob({ type: 'ai_case_review', orgId: t.organization_id, payload: { ticket_id: t.id, message_id: id }, idempotencyKey: `ai_case_review:msg:${id}` })
+    return true
+  }
   await createEscalation({
     orgId: t.organization_id, ticketId: t.id, target: 'gro', trigger: 'citizen_reopen',
     reason: `Citizen reopened ${t.ticket_number}: ${reason}`, createdByAgent: 'citizen_reopen',
