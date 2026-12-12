@@ -49,6 +49,7 @@ import {
 } from '@/modules/bharosa/cases/verification.js'
 import { convertToHuman, getThreadForSupport, supportReply } from '@/modules/bharosa/aiflow/support.js'
 import { getFlowMonitor } from '@/modules/bharosa/aiflow/monitor.js'
+import { listPolicies, resetPolicy, savePolicy } from '@/modules/bharosa/aiflow/policyAdmin.js'
 import { createEscalation, listEscalations, updateEscalationStatus } from '@/modules/bharosa/cases/escalations.js'
 import { suggestAuthorities } from '@/modules/bharosa/directory/routing.js'
 import {
@@ -537,6 +538,18 @@ router.post('/cases/:id/escalations', route(async (req, res) => {
 // AI-flow health for the last 24 hours: cases, bot failures, spend, support hand-overs, threshold breaches.
 router.get('/ai-flow/monitor', requireRoles(GRO_ROLES), route(async (req, res) => {
   res.json(await getFlowMonitor(staffUser(req).organization_id))
+}))
+
+// Bot rules (acceptance / forbidden / tone) for the AI flow. Admin only; every save is a new version, reset = built-in rules.
+router.get('/ai-policies', requireRoles(TENANT_ADMIN_ROLES), route(async (req, res) => {
+  res.json({ policies: await listPolicies(staffUser(req).organization_id) })
+}))
+router.put('/ai-policies/:bot', requireRoles(TENANT_ADMIN_ROLES), route(async (req, res) => {
+  const user = staffUser(req)
+  res.json(await savePolicy(user.organization_id, user.id, req.params.bot, req.body ?? {}))
+}))
+router.post('/ai-policies/:bot/reset', requireRoles(TENANT_ADMIN_ROLES), route(async (req, res) => {
+  res.json(await resetPolicy(staffUser(req).organization_id, req.params.bot))
 }))
 
 // AI-flow cases handed to customer support: read the conversation, reply, or move the case to the human flow.

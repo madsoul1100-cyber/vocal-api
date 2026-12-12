@@ -54,6 +54,9 @@ const DEFAULTS: Record<FlowBot, BotPolicy['rules']> = {
   },
 }
 
+export const FLOW_BOTS = ['safety', 'reviewer', 'planner', 'advisor', 'tracker'] as const
+export const defaultRules = (bot: FlowBot): BotPolicy['rules'] => DEFAULTS[bot]
+
 /** Active rules for a bot (latest active `ai_policies` row, else the built-in defaults). */
 export async function getActivePolicy(orgId: string, bot: FlowBot): Promise<BotPolicy> {
   const res = await dbQuery<{ version: number; rules_json: BotPolicy['rules'] }>(
