@@ -18,6 +18,7 @@ if (!/@(localhost|127\.0\.0\.1)[:/]/.test(dbUrl)) {
 type Reply = object | 'http_error' | 'garbage'
 const script: Record<string, Reply[]> = {}
 const calls: Array<{ agent: string; system: string; user: string }> = []
+let embedMode: 'ok' | 'fail' = 'ok'
 
 const SAFE = { verdict: 'ok', category: 'none', reason: '', confidence: 0.9 }
 const ACCEPT = { decision: 'accept', reply: { en: 'Thanks, your complaint is accepted.', te: 'ధన్యవాదాలు, మీ ఫిర్యాదు స్వీకరించబడింది.' }, questions: [], needs_evidence: false, reason: 'complete', confidence: 0.9 }
@@ -39,6 +40,15 @@ const server = http.createServer((req, res) => {
   let raw = ''
   req.on('data', (c) => (raw += c))
   req.on('end', () => {
+    if (req.url?.endsWith('/embeddings')) {
+      if (embedMode === 'fail') { res.statusCode = 500; res.end('boom'); return }
+      const input = (JSON.parse(raw || '{}') as { input: string[] }).input
+      // Toy embedding: each word hashes into one of 64 slots, so texts that share words are close.
+      const vec = (t: string) => { const v = new Array(64).fill(0); for (const w of t.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []) { let h = 0; for (const ch of w) h = (h * 31 + ch.charCodeAt(0)) % 64; v[h] += 1 } return v }
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ data: input.map((t, index) => ({ index, embedding: vec(t) })) }))
+      return
+    }
     const agent = String(req.headers['x-title'] ?? '').replace('Bharosa ', '')
     const body = JSON.parse(raw || '{}') as { messages?: Array<{ role: string; content: string }> }
     calls.push({ agent, system: body.messages?.[0]?.content ?? '', user: body.messages?.[1]?.content ?? '' })
@@ -1513,5 +1523,71 @@ describe('review fixes round 3: bounce vs hand-over, support rate, late webhooks
     const out = await orch.runCaseReview(orgId, id)
     assert.notEqual(out.replanned, true)
     assert.equal((await q(`SELECT 1 FROM tasks t JOIN task_tickets tt ON tt.task_id = t.id WHERE tt.ticket_id = $1`, [id])).length, before)
+  })
+})
+
+describe('knowledge base (RAG)', () => {
+  const kbClean = async () => {
+    await q(`DELETE FROM kb_documents WHERE organization_id = $1`, [orgId])
+    ;(await import('../src/modules/bharosa/aiflow/kb.js')).clearKbCache(orgId)
+  }
+  const DOCS = [
+    { slug: 't-light', title: 'Street light checklist', topic: 'roads', body: '# Street lights\nNote the pole number of the street light and the road name. Street lights are looked after by the municipality or panchayat.' },
+    { slug: 't-water', title: 'Drinking water checklist', topic: 'water', body: '# Water\nNote how many days the water supply stopped and whether the pipe is leaking in the colony.' },
+  ]
+
+  it('chunks on headings and keeps chunks small', async () => {
+    const { chunkText } = await import('../src/modules/bharosa/aiflow/kb.js')
+    const long = '# A\n' + 'word '.repeat(600) + '\n\n# B\nshort'
+    const chunks = chunkText(long, 900)
+    assert.ok(chunks.length >= 3)
+    assert.ok(chunks.every((c) => c.length <= 910), 'no chunk is much longer than the limit')
+    assert.ok(chunks.some((c) => c.startsWith('# B')))
+  })
+
+  it('finds the matching note by meaning, falls back to keywords when embeddings fail, and returns nothing for no match', async () => {
+    reset(); embedMode = 'ok'
+    await kbClean()
+    const kb = await import('../src/modules/bharosa/aiflow/kb.js')
+    try {
+      for (const d of DOCS) assert.equal((await kb.ingestDocument(orgId, d)).embedded, true)
+      const again = await kb.ingestDocument(orgId, DOCS[0])
+      assert.equal(again.skipped, true, 'unchanged document is skipped')
+      const hits = await kb.retrieve(orgId, 'The street light near the temple pole is off')
+      assert.equal(hits[0]?.title, 'Street light checklist')
+      embedMode = 'fail'
+      const kw = await kb.retrieve(orgId, 'water supply stopped in our colony')
+      assert.equal(kw[0]?.title, 'Drinking water checklist', 'keyword fallback')
+      assert.deepEqual(await kb.retrieve(orgId, 'zzzz qqqq'), [])
+      assert.deepEqual(await kb.retrieve(orgId, '   '), [])
+      assert.equal(await kb.deactivateDocument(orgId, 't-water'), true)
+      assert.deepEqual(await kb.retrieve(orgId, 'water supply stopped in our colony'), [], 'inactive documents are never retrieved')
+    } finally { embedMode = 'ok'; await kbClean() }
+  })
+
+  it('adds matching notes to the Planner prompt and records the chunk ids; no notes when none match', async () => {
+    reset(); embedMode = 'ok'
+    await kbClean()
+    const kb = await import('../src/modules/bharosa/aiflow/kb.js')
+    try {
+      for (const d of DOCS) await kb.ingestDocument(orgId, d)
+      const id = await newTicket()
+      await orch.runCaseReview(orgId, id)
+      const planner = calls.filter((c) => c.agent === 'planner').at(-1)!
+      assert.match(planner.system, /Reference notes from the organisation knowledge base/)
+      assert.match(planner.system, /Street light checklist/)
+      const run = await q<{ input_refs: { kb?: string[] } }>(`SELECT input_refs_json AS input_refs FROM ai_runs WHERE ticket_id = $1 AND agent = 'planner' ORDER BY created_at DESC LIMIT 1`, [id])
+      assert.ok((run[0].input_refs.kb ?? []).length >= 1, 'chunk ids are in the audit trail')
+      // retrieval failure never breaks a bot
+      reset(); embedMode = 'fail'
+      const id2 = await newTicket()
+      const out = await orch.runCaseReview(orgId, id2)
+      assert.ok(!out.skipped)
+    } finally { embedMode = 'ok'; await kbClean() }
+    // empty base: no block at all
+    reset()
+    const id3 = await newTicket()
+    await orch.runCaseReview(orgId, id3)
+    assert.doesNotMatch(calls.filter((c) => c.agent === 'planner').at(-1)!.system, /Reference notes/)
   })
 })

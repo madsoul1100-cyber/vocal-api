@@ -3,6 +3,7 @@ import { dbQuery, getPool } from '@/lib/db.js'
 import { GROUNDING_RULES, llmJson } from "../ai/llm.js"
 import { recordCaseEvent } from '../cases/events.js'
 import { clean, fence, UNTRUSTED_NOTE, type CaseContext } from './bots.js'
+import { knowledgeFor } from './kb.js'
 import { getActivePolicy, renderRules } from './policies.js'
 
 const WHO_TO_TYPE = { citizen: 'citizen_contact', authority: 'contact_authority', ai: 'follow_up' } as const
@@ -38,6 +39,7 @@ function caseBlock(c: CaseContext): string {
 /** `earlier`: the steps already finished, when the citizen says the problem is still not resolved (re-planning). */
 export async function runPlannerBot(c: CaseContext, earlier?: { title: string; status: string }[]) {
   const policy = await getActivePolicy(c.orgId, 'planner')
+  const kb = await knowledgeFor(c)
   const replan = earlier?.length
     ? `The citizen says the problem is STILL NOT resolved although the earlier steps below are finished. Write only the NEW steps that are still needed (1 to 4). Do not repeat a finished step; try a different approach or a higher authority.\n`
     : ''
@@ -49,11 +51,11 @@ Write every title and description in ${LANGUAGE_NAME[c.language]}. Titles are sh
 
 ${UNTRUSTED_NOTE}
 ${renderRules(policy)}
-
+${kb.text}
 ${GROUNDING_RULES}
 JSON shape: {"subtasks":[{"title":"","description":"","who":"citizen|authority|ai"}]}`
   return llmJson({
-    agent: 'planner', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId,
+    agent: 'planner', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId, inputRefs: { kb: kb.ids },
     language: c.language, system, schema: PlannerSchema, temperature: 0.2, maxTokens: 3000,
     user: earlier?.length ? `${caseBlock(c)}\nEarlier steps (finished):\n${fence('citizen_text', earlier.map((s, i) => `${i + 1}. ${s.title} [${s.status}]`).join('\n'))}` : caseBlock(c),
     promptVersion: earlier?.length ? 'planner.replan.v1' : 'planner.v1',
@@ -62,18 +64,19 @@ JSON shape: {"subtasks":[{"title":"","description":"","who":"citizen|authority|a
 
 export async function runAdvisorBot(c: CaseContext, subtasks: PlannerResult['subtasks']) {
   const policy = await getActivePolicy(c.orgId, 'advisor')
+  const kb = await knowledgeFor(c)
   const system = `You are the Advisor of Bharosa AI, an AI assistant that handles civic complaints in Telangana, India.
 For each subtask give 1 to 5 short, practical steps the citizen can follow. Write in ${LANGUAGE_NAME[c.language]}, plain words.
 Set uncertain = true when a step depends on a rule, office or fact you are not sure about, and say what to check instead of guessing.
 
 ${UNTRUSTED_NOTE}
 ${renderRules(policy)}
-
+${kb.text}
 ${GROUNDING_RULES}
 JSON shape: {"advice":[{"index":0,"steps":[""],"uncertain":false}]}`
   const user = `${caseBlock(c)}\nSubtasks:\n${fence('citizen_text', subtasks.map((s, i) => `${i}. ${s.title} (${s.who}) ${s.description}`).join('\n'))}`
   return llmJson({
-    agent: 'advisor', promptVersion: 'advisor.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId,
+    agent: 'advisor', promptVersion: 'advisor.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId, inputRefs: { kb: kb.ids },
     language: c.language, system, user, schema: AdvisorSchema, temperature: 0.2, maxTokens: 4000,
   })
 }

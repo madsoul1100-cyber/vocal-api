@@ -8,6 +8,7 @@
     "build": "tsc && tsc-alias -p tsconfig.json",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
+    "kb:ingest": "tsx scripts/kb-ingest.ts",
     "test:smoke": "tsx scripts/smoke-routes.ts",
     "test:aiflow": "tsx --test scripts/test-ai-flow.ts",
     "test:unit": "tsx --test src/lib/awsClientConfig.test.ts src/lib/selfProfileValidation.test.ts src/lib/orphanProfilePhotos.test.ts src/services/selfProfileService.test.ts src/lib/postgresCompat/builder.test.ts src/lib/jpegMetadata.test.ts src/lib/imageMetadata.test.ts src/modules/bharosa/comms/moderation.test.ts",

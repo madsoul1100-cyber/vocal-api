@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { GROUNDING_RULES, llmJson } from '../ai/llm.js'
+import { knowledgeFor } from './kb.js'
 import { getActivePolicy, renderRules } from './policies.js'
 
 export interface CaseContext {
@@ -90,6 +91,7 @@ export type ReviewResult = z.infer<typeof ReviewSchema>
 
 export async function runReviewerBot(c: CaseContext) {
   const policy = await getActivePolicy(c.orgId, 'reviewer')
+  const kb = await knowledgeFor(c)
   const system = `You are the Reviewer of Bharosa AI, an AI assistant that handles civic complaints in Telangana, India.
 You are an AI, never claim to be a person. Decide whether the complaint is ready to act on.
 
@@ -103,7 +105,7 @@ decision:
 
 ${UNTRUSTED_NOTE}
 ${renderRules(policy)}
-
+${kb.text}
 ${GROUNDING_RULES}
 JSON shape: {"decision":"accept","reply":{"en":"","te":""},"questions":[{"key":"","question_en":"","question_te":""}],"needs_evidence":false,"reason":"","confidence":0.0}`
   const thread = c.thread.map((m) => (m.role === 'citizen' ? fence('citizen_text', m.body) : `[${m.role}] ${maskPersonalData(m.body)}`)).join('\n')
@@ -118,7 +120,7 @@ ${fence('citizen_text', [
 Conversation so far:
 ${thread || '(none)'}`
   return llmJson({
-    agent: 'reviewer', promptVersion: 'reviewer.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId,
+    agent: 'reviewer', promptVersion: 'reviewer.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId, inputRefs: { kb: kb.ids },
     language: c.language, system, user, schema: ReviewSchema, temperature: 0.1, maxTokens: 900,
   })
 }
