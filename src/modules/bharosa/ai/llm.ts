@@ -29,7 +29,7 @@ export function llmConfigured(): boolean {
 
 function modelFor(agent: AgentName): string {
   const specific = process.env[`BHAROSA_MODEL_${agent.toUpperCase()}`]?.trim()
-  return specific || process.env.BHAROSA_MODEL?.trim() || process.env.OPENROUTER_MODEL?.trim() || 'google/gemini-2.5-flash'
+  return specific || process.env.BHAROSA_MODEL?.trim() || process.env.OPENROUTER_MODEL?.trim() || 'google/gemini-3.8-flash'
 }
 
 export interface AiRunContext {
