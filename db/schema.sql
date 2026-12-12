@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Vocal - Full database schema (auto-generated)
--- Generated: 2026-12-12T10:56:14.717Z
--- Source: db/migrations/*.sql (26 files)
+-- Generated: 2026-12-12T11:04:15.247Z
+-- Source: db/migrations/*.sql (27 files)
 --
 -- Run this ENTIRE file in one go (pgAdmin Query Tool → Execute/▶).
 -- Do NOT run migration files one by one.
@@ -2299,3 +2299,18 @@ ALTER TABLE ai_runs ADD CONSTRAINT ai_runs_agent_check CHECK (agent IN (
   'escalation','translation','response_summary','routing','guide',
   'safety','reviewer','planner','advisor','tracker','outreach'
 ));
+
+
+-- >>> 027_ai_flow_consent_and_alerts.sql
+
+-- AI-only flow: citizen consent to the AI assistant, and alert tracking for support escalations.
+ALTER TABLE citizen_consents DROP CONSTRAINT IF EXISTS citizen_consents_consent_type_check;
+ALTER TABLE citizen_consents ADD CONSTRAINT citizen_consents_consent_type_check CHECK (consent_type IN (
+  'terms','privacy','share_with_authority','contact_by_phone','whatsapp_updates','public_status','location_exact','media_use',
+  'ai_assistant'
+));
+
+ALTER TABLE escalations ADD COLUMN IF NOT EXISTS alerted_at timestamptz;
+ALTER TABLE escalations ADD COLUMN IF NOT EXISTS realerted_at timestamptz;
+CREATE INDEX IF NOT EXISTS escalations_ai_open_idx ON escalations(organization_id, created_at)
+  WHERE status = 'open' AND dedupe_key LIKE 'aiflow:%';

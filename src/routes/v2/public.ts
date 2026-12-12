@@ -86,6 +86,14 @@ function citizenLang(req: Request): Language {
 }
 
 const CONSENT_TEXT_VERSION = 'v1'
+// Telugu wording needs a native-speaker review before launch (checklist C36).
+const AI_DISCLOSURE = {
+  version: 'ai-v1',
+  text: {
+    en: 'Your complaint will be handled by Bharosa AI, an automated assistant. It may ask you questions and, with your approval, draft messages to authorities for you. Customer support (people) steps in for emergencies. Please do not share Aadhaar or bank details in messages.',
+    te: 'మీ ఫిర్యాదును భరోసా AI, ఒక ఆటోమేటెడ్ సహాయకుడు, నిర్వహిస్తుంది. ఇది మిమ్మల్ని ప్రశ్నలు అడగవచ్చు, మీ అనుమతితో మీ తరఫున అధికారులకు సందేశాలను సిద్ధం చేయవచ్చు. అత్యవసర పరిస్థితులలో కస్టమర్ సపోర్ట్ (మనుషులు) జోక్యం చేసుకుంటారు. దయచేసి సందేశాలలో ఆధార్ లేదా బ్యాంక్ వివరాలను పంచుకోకండి.',
+  },
+}
 
 // ---------------------------------------------------------------------------
 // Public (no login)
@@ -115,6 +123,8 @@ router.get(
         text_version: CONSENT_TEXT_VERSION,
         required: ['terms', 'privacy'],
         optional: ['share_with_authority', 'whatsapp_updates', 'contact_by_phone', 'public_status', 'location_exact', 'media_use'],
+        // Shown only when the AI flow is on; granting `ai_assistant` is what puts a complaint on the AI flow.
+        ai_assistant: settings.flow.aiOnly ? { type: 'ai_assistant', text_version: AI_DISCLOSURE.version, text: AI_DISCLOSURE.text } : null,
       },
       evidence: { max_files: 10 },
       categories: cats.rows,

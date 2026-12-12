@@ -3,6 +3,7 @@ import { getBharosaSettings } from '../settings.js'
 import { createEscalation } from './escalations.js'
 import { createDraftCommunication, resolveRecipients, type CommunicationRow } from '../comms/communications.js'
 import { findEscalationContact } from '../directory/routing.js'
+import { realertStaleAiEscalations } from '../aiflow/alerts.js'
 
 async function threadText(threadKey: string | null): Promise<string | null> {
   if (!threadKey) return null
@@ -103,6 +104,9 @@ export async function sweepEscalations(orgId: string): Promise<Record<string, nu
   const bump = (k: string, id: string | null) => {
     if (id) counts[k] = (counts[k] ?? 0) + 1
   }
+
+  const realerted = await realertStaleAiEscalations(orgId)
+  if (realerted) counts.ai_realert = realerted
 
   const overdue = await dbQuery<{ id: string; title: string; ticket_id: string | null; owner_name: string | null }>(
     `SELECT t.id, t.title, u.full_name AS owner_name,

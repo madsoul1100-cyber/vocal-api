@@ -60,6 +60,11 @@ export interface BharosaSettings {
     maxMessageChars: number
     /** New complaints one citizen may file per day. */
     maxNewCasesPerCitizenPerDay: number
+    /** Customer-support people emailed when a case is handed to them. Empty = no email (escalation is still listed). */
+    supportAlertEmails: string[]
+    /** Emailed (falls back to supportAlertEmails) when a handed-over case is still open after reAlertAfterMinutes. */
+    escalationAlertEmails: string[]
+    reAlertAfterMinutes: number
   }
 }
 
@@ -107,6 +112,9 @@ export const DEFAULT_SETTINGS: BharosaSettings = {
     maxMessagesPerTicketPerDay: 30,
     maxMessageChars: 1000,
     maxNewCasesPerCitizenPerDay: 5,
+    supportAlertEmails: [],
+    escalationAlertEmails: [],
+    reAlertAfterMinutes: 60,
   },
 }
 

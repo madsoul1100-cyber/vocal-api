@@ -5,6 +5,7 @@ import { recordCaseEvent } from '../cases/events.js'
 import { createEscalation, type EscalationTrigger } from '../cases/escalations.js'
 import { getBharosaSettings } from '../settings.js'
 import { budgetExceeded } from './budget.js'
+import { sendSupportAlert } from './alerts.js'
 import { runReviewerBot, runSafetyBot, type CaseContext } from './bots.js'
 
 type Lang = 'te' | 'en'
@@ -112,10 +113,11 @@ async function handToSupport(a: {
   orgId: string; ticketId: string; lang: Lang; trigger: EscalationTrigger; reason: string; message: string
   subStatus?: string; bot?: 'safety' | 'reviewer'; aiRunId?: string | null
 }) {
-  await createEscalation({
+  const escalationId = await createEscalation({
     orgId: a.orgId, ticketId: a.ticketId, target: 'gro', trigger: a.trigger, reason: a.reason,
     createdByAgent: a.bot ?? 'ai_flow', dedupeKey: `aiflow:${a.trigger}:${a.ticketId}`,
   })
+  if (escalationId) await sendSupportAlert(a.orgId, a.ticketId, escalationId, a.trigger, a.reason)
   await postFlowMessage({ orgId: a.orgId, ticketId: a.ticketId, role: 'system', body: a.message, language: a.lang, aiRunId: a.aiRunId })
   // Always leave the case in a support-owned state, never "waiting for the citizen".
   const sub = a.subStatus ?? 'support_required_from_specialist'

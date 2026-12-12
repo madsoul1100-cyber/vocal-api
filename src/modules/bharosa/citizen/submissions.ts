@@ -357,7 +357,8 @@ async function convertSubmission(
   // AI-only flow: only complaints filed in the citizen app by a phone-verified citizen, and only when the org
   // flag is on. The ticket remembers its flow; later flag changes never affect it.
   const flowSettings = (await getBharosaSettings(citizen.organization_id)).flow
-  const aiFlow = flowSettings.aiOnly && opts.channel === 'web' && !!citizen.phone_verified_at
+  // The citizen must have accepted the AI disclosure (older app versions never send it and stay on the old flow).
+  const aiFlow = flowSettings.aiOnly && opts.channel === 'web' && !!citizen.phone_verified_at && consentMap.get('ai_assistant') === true
   if (aiFlow) {
     const today = await dbQuery<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM tickets WHERE citizen_id = $1 AND flow = 'ai' AND created_at >= date_trunc('day', now())`,

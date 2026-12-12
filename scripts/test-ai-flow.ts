@@ -401,7 +401,8 @@ describe('closing, evidence rules and file types', () => {
 describe('confirm: which flow a new complaint gets', () => {
   let submissions: typeof import('../src/modules/bharosa/citizen/submissions.js')
   let auth: typeof import('../src/modules/bharosa/citizen/auth.js')
-  const consents = { consents: [{ type: 'terms', granted: true }, { type: 'privacy', granted: true }] }
+  const consents = { consents: [{ type: 'terms', granted: true }, { type: 'privacy', granted: true }, { type: 'ai_assistant', granted: true }] }
+  const oldAppConsents = { consents: [{ type: 'terms', granted: true }, { type: 'privacy', granted: true }] }
 
   async function newSubmission(cid: string, text = 'Drain is overflowing near the school gate for three days') {
     const r = await q<{ id: string }>(
@@ -412,9 +413,9 @@ describe('confirm: which flow a new complaint gets', () => {
     submissionIds.push(r[0].id)
     return r[0].id
   }
-  const confirm = async (cid: string, subId: string) => {
+  const confirm = async (cid: string, subId: string, body: Record<string, unknown> = consents) => {
     const c = await auth.loadCitizen(cid)
-    const out = await submissions.confirmSubmission(c!, subId, consents, '127.0.0.1')
+    const out = await submissions.confirmSubmission(c!, subId, body, '127.0.0.1')
     if (out.ticket_id && !ticketIds.includes(out.ticket_id)) ticketIds.push(out.ticket_id)
     return out
   }
@@ -436,6 +437,28 @@ describe('confirm: which flow a new complaint gets', () => {
       assert.equal(t.verification_status, 'verified')
       assert.ok(t.verified_at)
       assert.deepEqual(await jobTypes(out.ticket_id), ['ai_case_review'])
+    } finally {
+      await settings.updateBharosaSettings(orgId, { flow: { aiOnly: false } })
+    }
+  })
+
+  it('flag on but the citizen did not accept the AI disclosure (older app): old flow', async () => {
+    await settings.updateBharosaSettings(orgId, { flow: { aiOnly: true } })
+    try {
+      const out = await confirm(otherCitizenId, await newSubmission(otherCitizenId), oldAppConsents)
+      assert.equal((await flowOf(out.ticket_id)).flow, 'human')
+      assert.deepEqual(await jobTypes(out.ticket_id), ['post_case_create'])
+    } finally {
+      await settings.updateBharosaSettings(orgId, { flow: { aiOnly: false } })
+    }
+  })
+
+  it('records the AI consent with its text version', async () => {
+    await settings.updateBharosaSettings(orgId, { flow: { aiOnly: true } })
+    try {
+      const out = await confirm(otherCitizenId, await newSubmission(otherCitizenId))
+      const c = await q<{ granted: boolean }>(`SELECT granted FROM citizen_consents WHERE ticket_id = $1 AND consent_type = 'ai_assistant'`, [out.ticket_id])
+      assert.deepEqual(c, [{ granted: true }])
     } finally {
       await settings.updateBharosaSettings(orgId, { flow: { aiOnly: false } })
     }
@@ -540,5 +563,66 @@ describe('reopen and the evidence success path', () => {
     await orch.runCaseReview(orgId, id)
     assert.match(calls.find((c) => c.agent === 'reviewer')!.user, /attached: 1/)
     await q(`DELETE FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])
+  })
+})
+
+describe('support alerts', () => {
+  const emails: string[] = []
+  const realInfo = console.info
+  before(() => {
+    process.env.EMAIL_DELIVERY_MODE = 'console' // never send real mail from a test
+    console.info = (...a: unknown[]) => { const l = a.join(' '); if (l.includes('[bharosa:email:console]')) emails.push(l); else realInfo(...a) }
+  })
+  after(() => { console.info = realInfo; delete process.env.EMAIL_DELIVERY_MODE })
+
+  it('emails support when a case is handed over, without any citizen contact details', async () => {
+    reset(); emails.length = 0
+    await settings.updateBharosaSettings(orgId, { flow: { supportAlertEmails: ['support1@example.com', 'support2@example.com'] } })
+    try {
+      script.safety = [{ verdict: 'needs_human', category: 'emergency', reason: 'live wire on road', confidence: 1 }]
+      const id = await newTicket()
+      await orch.runCaseReview(orgId, id)
+      assert.equal(emails.length, 1)
+      assert.match(emails[0], /to=support1@example.com,support2@example.com/)
+      assert.match(emails[0], /needs a person \(ai_needs_human\)/)
+      assert.doesNotMatch(emails[0], /\d{10}|@(?!example\.com)/i, 'no phone number or outside address')
+      assert.ok((await q<{ alerted_at: string | null }>(`SELECT alerted_at FROM escalations WHERE ticket_id = $1`, [id]))[0].alerted_at)
+    } finally {
+      await settings.updateBharosaSettings(orgId, { flow: { supportAlertEmails: [] } })
+    }
+  })
+
+  it('with nobody configured, the hand-over still happens and nothing throws', async () => {
+    reset(); emails.length = 0
+    script.safety = [{ verdict: 'needs_human', category: 'violence', reason: 'x', confidence: 1 }]
+    const id = await newTicket()
+    const out = await orch.runCaseReview(orgId, id)
+    assert.equal(out.handed_to_support, 'violence')
+    assert.equal(emails.length, 0)
+    assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND alerted_at IS NULL`, [id])).length, 1)
+  })
+
+  it('re-alerts once for cases nobody opened, to the escalation list', async () => {
+    reset(); emails.length = 0
+    const { realertStaleAiEscalations } = await import('../src/modules/bharosa/aiflow/alerts.js')
+    await settings.updateBharosaSettings(orgId, { flow: { supportAlertEmails: ['support1@example.com'], escalationAlertEmails: ['boss@example.com'], reAlertAfterMinutes: 30 } })
+    try {
+      const handOver = { verdict: 'needs_human', category: 'emergency', reason: 'x', confidence: 1 }
+      script.safety = [handOver, handOver]
+      const fresh = await newTicket()
+      const old = await newTicket()
+      await orch.runCaseReview(orgId, fresh)
+      await orch.runCaseReview(orgId, old)
+      emails.length = 0
+      assert.equal(await realertStaleAiEscalations(orgId), 0, 'nothing is stale yet')
+      await q(`UPDATE escalations SET created_at = now() - interval '2 hours' WHERE ticket_id = $1`, [old])
+      assert.equal(await realertStaleAiEscalations(orgId), 1)
+      assert.equal(emails.length, 1)
+      assert.match(emails[0], /to=boss@example.com/)
+      assert.equal(await realertStaleAiEscalations(orgId), 0, 'only once per case')
+      await q(`UPDATE escalations SET status = 'resolved' WHERE ticket_id = $1`, [fresh])
+    } finally {
+      await settings.updateBharosaSettings(orgId, { flow: { supportAlertEmails: [], escalationAlertEmails: [], reAlertAfterMinutes: 60 } })
+    }
   })
 })

@@ -444,7 +444,7 @@ export async function recordConsents(args: {
 }): Promise<void> {
   const allowed = new Set([
     'terms', 'privacy', 'share_with_authority', 'contact_by_phone',
-    'whatsapp_updates', 'public_status', 'location_exact', 'media_use',
+    'whatsapp_updates', 'public_status', 'location_exact', 'media_use', 'ai_assistant',
   ])
   for (const c of args.consents) {
     if (!allowed.has(c.type)) continue
