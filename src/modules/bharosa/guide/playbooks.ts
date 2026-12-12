@@ -929,7 +929,7 @@ const HINTS: { id: string; re: RegExp }[] = [
   { id: 'pan_correction', re: /\bpan\b|పాన్|पैन/i },
   { id: 'voter_update', re: /voter|epic|ఓటరు|वोटर|मतदाता/i },
   { id: 'ration_card', re: /ration|food security|రేషన్|राशन/i },
-  { id: 'transport_update', re: /licence|license|వాహనం|లైసెన్స్|लाइसेंस|\brc\b|rta|ఆర్‌టీఏ|आरटीए/i },
+  { id: 'transport_update', re: /licence|license|వాహనం|లైసెన్స్|लाइसेंस|\brc\b|\brta\b|ఆర్‌టీఏ|आरटीए/i },
   { id: 'lpg', re: /\bgas\b|lpg|cylinder|గ్యాస్|సిలిండర్|गैस|सिलेंडर/i },
   { id: 'pension', re: /pension|aasara|asara|పెన్షన్|ఆసరా|पेंशन|आसरा/i },
   { id: 'certificates', re: /certificate|meeseva|మీసేవ|ధృవపత్ర|प्रमाण पत्र|मीसेवा/i },
@@ -958,7 +958,9 @@ export function matchPlaybook(text: string): { playbook: Playbook; score: number
     let score = 0
     for (const keyword of playbook.keywords) {
       const k = keyword.toLowerCase()
-      if (hay.includes(k)) {
+      // Short latin keywords ("rta", "pan") must be whole words: "portal" is not "rta".
+      const hit = /^[a-z0-9]{1,4}$/.test(k) ? new RegExp(`\\b${k}\\b`).test(hay) : hay.includes(k)
+      if (hit) {
         score += k.length > 8 ? 4 : 3
         continue
       }

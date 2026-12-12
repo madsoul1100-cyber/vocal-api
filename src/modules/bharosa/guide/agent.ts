@@ -83,33 +83,6 @@ const WANTS_RECORD =
 const OFF_TOPIC =
   /\b(python|javascript|java|c\+\+|golang|rust|sql query|leetcode|hackerrank|write (me )?(code|a function|an essay)|debug (this|my) code|solve (this )?(math|equation|integral)|calculus|homework|stock tip|crypto trade|medical diagnos|prescribe)\b/i
 
-/**
- * Boundary replies (Rule 6): one or two warm sentences, what Bharosa does once, the closest
- * useful pointer. No capability lists, no scolding, no chatbot comparisons.
- */
-function offTopicReply(lang: GuideLang, name: string): string {
-  const who = name ? `, ${name}` : ''
-  if (lang === 'te') {
-    return `ఇది నా పరిధిలో లేదు${who}. కానీ కరెంట్, నీళ్లు, రోడ్లు, రేషన్, ఆధార్ లాంటి తెలంగాణ ప్రభుత్వ సేవల్లో ఏదైనా ఆగిపోతే చెప్పండి, సరైన నంబర్ ఇస్తాను.`
-  }
-  if (lang === 'hi') {
-    return `यह मेरे दायरे से बाहर है${who}। बिजली, पानी, सड़क, राशन, आधार जैसी तेलंगाना की सरकारी सेवा में कुछ अटका हो तो बताइए, सही नंबर दूँगी।`
-  }
-  return `That one is outside what I do${who}. If anything with Telangana public services is stuck, like power, water, roads, ration or Aadhaar, tell me and I will give you the right number.`
-}
-
-/** Movies, salons, personal fights, lifestyle — one warm line and one useful pointer. */
-function civicScopeRedirect(lang: GuideLang, name: string): string {
-  const who = name ? `, ${name}` : ''
-  if (lang === 'te') {
-    return `దాని గురించి నేను సహాయం చేయలేను${who}. తెలంగాణ ప్రభుత్వ సేవల్లో ఏదైనా సమస్య ఉంటే చెప్పండి, అది చూద్దాం.`
-  }
-  if (lang === 'hi') {
-    return `इसमें मैं मदद नहीं कर पाऊँगी${who}। तेलंगाना की सरकारी सेवाओं में कोई समस्या हो तो बताइए, वह देखते हैं।`
-  }
-  return `I can't help with that one${who}. If something with a Telangana public service is stuck, tell me and we will sort it out.`
-}
-
 function outsideTelanganaReply(lang: GuideLang, name: string): string {
   const who = name ? `, ${name}` : ''
   if (lang === 'te') {
@@ -124,7 +97,7 @@ function outsideTelanganaReply(lang: GuideLang, name: string): string {
 const COPY = {
   en: {
     hello:
-      "Hi, I'm Priya. I help with Telangana public services: power, water, drains, roads, ration cards, Aadhaar, pensions and certificates. What's the issue?",
+      "Hi, I'm Priya. I help with Telangana public services like power, water, drains, roads, ration cards, Aadhaar, pensions and certificates, and I'm happy to answer anything else too. What's on your mind?",
     askProblem: (name: string) =>
       name ? `Got it, ${name}. What's the issue?` : "What's the issue? Tell me what's happening and where.",
     resume: (name: string, topic: string) =>
@@ -153,12 +126,12 @@ const COPY = {
     searchIntro:
       'Official / public web snippets are listed under RESEARCH. Answer from them and the verified reference data. Give the official route first.',
     searchEmpty:
-      'No extra page was found. Give the best verified official next step you know. If the message is too vague to act on, ask one short question about which public problem it is.',
+      'No web snippets for this message. For a public-service problem give the best verified official next step you know; for anything else just answer helpfully.',
     prior: (topic: string) => `You had an earlier chat about ${topic}. If that is still stuck, say what happened at the last step.`,
   },
   te: {
     hello:
-      'నమస్కారం, నేను ప్రియ. తెలంగాణ ప్రభుత్వ సేవల్లో సహాయం చేస్తాను: కరెంట్, నీళ్లు, మురుగు, రోడ్లు, రేషన్ కార్డు, ఆధార్, పెన్షన్, సర్టిఫికెట్లు. మీ సమస్య ఏమిటి?',
+      'నమస్కారం, నేను ప్రియ. కరెంట్, నీళ్లు, మురుగు, రోడ్లు, రేషన్ కార్డు, ఆధార్, పెన్షన్, సర్టిఫికెట్లు లాంటి తెలంగాణ ప్రభుత్వ సేవల్లో సహాయం చేస్తాను. వేరే ఏ ప్రశ్న అయినా అడగొచ్చు. చెప్పండి, ఏమిటి విషయం?',
     askProblem: (name: string) =>
       name ? `సరే, ${name} గారు. ఏ సమస్యలో సహాయం కావాలి?` : 'మీ సమస్య ఏమిటి? ఏం జరుగుతోందో, ఎక్కడో చెప్పండి.',
     resume: (name: string, topic: string) =>
@@ -191,7 +164,7 @@ const COPY = {
   },
   hi: {
     hello:
-      'नमस्ते, मैं प्रिया हूँ। मैं तेलंगाना की सरकारी सेवाओं में मदद करती हूँ: बिजली, पानी, नाली, सड़क, राशन कार्ड, आधार, पेंशन, प्रमाण पत्र। आपकी समस्या क्या है?',
+      'नमस्ते, मैं प्रिया हूँ। बिजली, पानी, नाली, सड़क, राशन कार्ड, आधार, पेंशन, प्रमाण पत्र जैसी तेलंगाना की सरकारी सेवाओं में मदद करती हूँ, और कुछ और पूछना हो तो वह भी पूछिए। बताइए, क्या बात है?',
     askProblem: (name: string) =>
       name ? `ठीक है, ${name} जी। किस समस्या में मदद चाहिए?` : 'आपकी समस्या क्या है? क्या हो रहा है और कहाँ, बताइए।',
     resume: (name: string, topic: string) =>
@@ -407,32 +380,21 @@ export async function handleGuideTurn(args: {
     return replyWith(session, lang, [prior ? COPY[lang].prior(prior) : '', COPY[lang].satisfied].filter(Boolean).join('\n\n'), playbookById(session.problem_id), [], false)
   }
 
-  // Hard divert: lifestyle/personal (movies, salons, fights) OR coding/math — stay in civic circle
-  if (isLifestyleOutOfScopeQuery(text)) {
-    if (isLifestyleOutOfScopeQuery(session.contact.problem_summary || '')) {
-      session.contact.problem_summary = undefined
-      session.contact.needs_area = undefined
-      session.problem_id = null
-      session.contact.close_offered = false
-    }
-    session.phase = session.contact.name ? 'ask_problem' : session.phase
-    return replyWith(session, lang, civicScopeRedirect(lang, session.contact.name?.trim() || ''), null, [], false)
-  }
-  if (OFF_TOPIC.test(text)) {
-    return replyWith(
-      session,
-      lang,
-      offTopicReply(lang, session.contact.name?.trim() || ''),
-      playbookById(session.problem_id),
-      [],
-      false,
-    )
+  // General (non-civic) questions — movies, food, coding, maths, advice, small talk — are answered
+  // by the model in open mode. They must not lock or drag along a civic playbook.
+  const generalAsk = isLifestyleOutOfScopeQuery(text) || OFF_TOPIC.test(text)
+  if (isLifestyleOutOfScopeQuery(session.contact.problem_summary || '')) {
+    session.contact.problem_summary = undefined
+    session.contact.needs_area = undefined
+    session.problem_id = null
+    session.contact.close_offered = false
   }
 
   // Outside Telangana → scope reply (do not give GHMC / TG advice for Punjab etc.)
   if (looksOutsideTelangana(text) || looksOutsideTelangana(session.contact.place)) {
-    // If they just corrected INTO Telangana in this message, keep going
-    if (looksOutsideTelangana(text)) {
+    // If they just corrected INTO Telangana in this message, keep going.
+    // Only civic problems get the scope reply; "best places in Goa" is a general question.
+    if (looksOutsideTelangana(text) && !generalAsk && looksCivic(text)) {
       if (session.contact.place && looksOutsideTelangana(session.contact.place)) {
         session.contact.place = undefined
       }
@@ -495,14 +457,12 @@ export async function handleGuideTurn(args: {
   const ladderReply = await handleIntakeLadder(session, lang, text, args.orgId, history)
   if (ladderReply) return ladderReply
 
-  // Lifestyle leftover on file (e.g. earlier movie ask) — clear and redirect once
+  // Lifestyle leftover on file (e.g. earlier movie ask) must not lock a civic playbook.
   if (isLifestyleOutOfScopeQuery(session.contact.problem_summary || '')) {
     session.contact.problem_summary = undefined
     session.contact.needs_area = undefined
     session.problem_id = null
     session.contact.close_offered = false
-    session.phase = 'ask_problem'
-    return replyWith(session, lang, civicScopeRedirect(lang, session.contact.name?.trim() || ''), null, [], false)
   }
 
   const existing = playbookById(session.problem_id)
@@ -511,10 +471,11 @@ export async function handleGuideTurn(args: {
     isPlaceReplyForCurrentIssue(text) ||
     (looksLikeAddress(text) && !looksLikeProblem(text.replace(/\b(rd|road|society|colony|nagar|phase)\b/gi, ' ')))
   const skipCivicRematch = placeReply
-  const latestOnly = skipCivicRematch ? null : matchPlaybook(text)
+  const latestOnly = skipCivicRematch || generalAsk ? null : matchPlaybook(text)
   const problemBlob = [session.contact.problem_summary, text].filter(Boolean).join('\n')
-  let playbook: Playbook | null =
-    latestOnly?.playbook ??
+  let playbook: Playbook | null = generalAsk
+    ? null
+    : latestOnly?.playbook ??
     (skipCivicRematch && existing ? existing : null) ??
     (skipCivicRematch ? null : matchPlaybook(problemBlob)?.playbook) ??
     existing ??
@@ -532,7 +493,7 @@ export async function handleGuideTurn(args: {
     playbook = existing
   }
 
-  if (!playbook && !skipCivicRematch) {
+  if (!playbook && !skipCivicRematch && !generalAsk) {
     playbook = await classifyPlaybook(session, text)
   }
   if (playbook) session.problem_id = playbook.id
@@ -542,12 +503,14 @@ export async function handleGuideTurn(args: {
   // never instead of it. The model sees "Area on file" and asks one short question if it helps.
 
   const followUp = history.filter((m) => m.role === 'user').length > 1
-  const needsResearch =
-    !playbook ||
-    followUp ||
-    /document|option|how|what|step|website|family|father|mother|otp|pin\s*code|pincode|postal|పత్ర|कैसे|दस्तावेज़|pan\b|aadhaar|aadhar/i.test(
-      text,
-    )
+  // Web search only for civic questions: a general question ("what is the capital of…") must not
+  // wait on DuckDuckGo or get "Telangana official" snippets stuffed into its prompt.
+  const needsResearch = playbook
+    ? followUp ||
+      /document|option|how|what|step|website|family|father|mother|otp|pin\s*code|pincode|postal|పత్ర|कैसे|दस्तावेज़|pan\b|aadhaar|aadhar/i.test(
+        text,
+      )
+    : !generalAsk && looksCivic(text)
   const researchQuery = [session.contact.problem_summary, session.contact.place, text]
     .filter(Boolean)
     .join(' ')
@@ -559,7 +522,7 @@ export async function handleGuideTurn(args: {
   let body: string
   let draft: GuideDraft | null = null
   if (!playbook) {
-    // Open civic help only — never ChatGPT-style lifestyle answers
+    // No playbook: civic questions get the official route, everything else a direct helpful answer.
     body = await answerOpen(session, lang, history, hits, memoryPrompt, text)
   } else if (wantsRecord && playbook.mode === 'department') {
     const mailTo = departmentEmail(playbook)
@@ -1118,6 +1081,14 @@ function staysOnTopic(text: string, existing: Playbook): boolean {
   return title.some((word) => text.toLowerCase().includes(word.toLowerCase()))
 }
 
+/** Worth a civic web search when no playbook matched (keeps general chat fast and free of noise). */
+function looksCivic(text: string): boolean {
+  return (
+    looksLikeProblem(text) ||
+    /\b(government|govt|office|department|official|portal|certificate|card|apply|application|complaint|grievance|police|fir|tax|scheme|pension|licen[cs]e|ghmc|mro|tahsildar|collector|municipal|panchayat|mandal|meeseva|bribe|fraud|scam|cyber|labour|labor|salary|court|land|dharani|hospital|arogyasri|ration|subsidy|helpline)\b|ప్రభుత్వ|కార్యాలయ|సర్టిఫికెట్|పోలీస్|सरकारी|कार्यालय|प्रमाण|पुलिस/i.test(text)
+  )
+}
+
 function researchFocus(playbook: Playbook | null): string {
   if (!playbook) return 'Telangana official'
   if (playbook.id.startsWith('aadhaar')) return 'UIDAI official myAadhaar'
@@ -1145,16 +1116,14 @@ async function answerOpen(
   memoryPrompt: string,
   latestText: string,
 ): Promise<string> {
-  if (isLifestyleOutOfScopeQuery(latestText)) {
-    return civicScopeRedirect(lang, session.contact.name?.trim() || '')
-  }
   const seed = hits.length ? COPY[lang].searchIntro : COPY[lang].searchEmpty
+  // Only used when the model call fails. Must not pretend we understood the question.
   const fallback =
     lang === 'te'
-      ? 'అర్థమైంది. మీ పబ్లిక్ సమస్యను కొంచెం స్పష్టం చెప్పండి — ఆధార్ / కరెంట్ / నీళ్లు / రోడ్డు లాంటివి, ఏ ప్రాంతం, సరిగ్గా ఏమి జరుగుతోంది? అప్పుడు అధికారిక స్టెప్ చెబుతాను.'
+      ? 'క్షమించండి, ఇప్పుడు సమాధానం ఇవ్వలేకపోయాను. ఒక నిమిషం తర్వాత మళ్లీ అడగండి. ప్రభుత్వ సేవ సమస్య అయితే (కరెంట్, నీళ్లు, రోడ్డు, ఆధార్) ఏ ప్రాంతం, ఏమి జరుగుతోందో రాయండి.'
       : lang === 'hi'
-        ? 'समझ गई। अपनी सार्वजनिक समस्या थोड़ा साफ़ बताइए — आधार / बिजली / पानी / सड़क जैसी, कौन सा इलाका, ठीक क्या दिक्कत है? फिर आधिकारिक कदम बताऊँगी।'
-        : 'Got it. Tell me the public problem a bit more clearly — for example Aadhaar, power, water, or roads — which area, and what exactly is going wrong? Then I will give the official next step.'
+        ? 'माफ़ कीजिए, अभी जवाब नहीं दे पाई। एक मिनट बाद फिर पूछिए। सरकारी सेवा की समस्या हो (बिजली, पानी, सड़क, आधार) तो इलाका और क्या हो रहा है लिखिए।'
+        : 'Sorry, I could not answer that just now. Please ask again in a minute. If it is a public-service problem (power, water, roads, Aadhaar), tell me the area and what is going wrong.'
   const text = await phrase(session, lang, seed, history, hits, memoryPrompt, 'open', latestText)
   if (!text || /say which service|which service it is|కొన్ని మాటల్లో|कौन सी सेवा|20 problems|fixed script/i.test(text)) {
     return fallback
@@ -1192,7 +1161,13 @@ async function phrase(
     : ''
   const task =
     mode === 'open'
-      ? `No fixed playbook matches. Answer the citizen's latest message with the best verified official next step (department, helpline or portal from the reference data). If the message is too vague to act on, ask ONE short question about which public problem it is. If it is outside Telangana public services, follow the boundaries rule: one or two warm sentences and the closest useful pointer. If another state is mentioned, say you only cover Telangana. Use short paragraphs. Do not invent shop lists, showtimes or prices.`
+      ? `No fixed playbook matches. Answer the latest message directly and helpfully, whatever it is about.
+- A public or government problem (police, fraud, bribe, labour, land, tax, health scheme, consumer, any department): give the official route first, using only contacts from the reference data, and say plainly when you have no verified number.
+- A personal problem (work, family, stress, money, studies): one line of empathy, then practical, balanced advice. If it has a legal or official angle, add the official route too.
+- A general question (facts, how-to, writing, coding, maths, food, movies, travel, small talk): just answer it well, like a knowledgeable friend. Do not redirect to civic services and do not say it is outside your scope.
+- Live data you cannot know (today's weather, showtimes, prices, scores, news): say so in one line and give the best general answer or where to check.
+- Health, legal or money questions: give useful general guidance and say when to see a doctor, lawyer or the official body.
+If the message is too vague to act on, ask ONE short question. Keep it chat-sized: a few short paragraphs at most.`
       : `Answer the latest message from the GUIDANCE FACTS and RESEARCH. Give 2 to 6 short sentences. If they changed topic, drop the previous issue completely and do not mention it unless they raise it again. If the latest message is a short local follow-up (pin code, spelling of the area, which office, landmark), answer THAT directly and do not paste the whole complaint script again. Do not advise using out-of-state places from the chat history.`
 
   const result = await llmText({
@@ -1226,7 +1201,8 @@ async function phrase(
   if (mode === 'open') {
     // In open mode `facts` is an instruction for the model (searchIntro/searchEmpty), never
     // citizen-facing text. Return '' so answerOpen() uses its friendly clarifying fallback.
-    if (modelText.length < 20) return ''
+    // Short is fine here ("25 x 17 is 425."); only an empty reply falls back.
+    if (!modelText.trim()) return ''
     return clipAtSentence(stripAccidentalDeskCta(preserveChatFormatting(modelText)), 3200)
   }
   const raw = modelText.length >= 20 ? modelText : facts
@@ -1393,6 +1369,13 @@ export function toSpoken(text: string): string {
 function detectLanguage(text: string): GuideLang | null {
   if (/[\u0C00-\u0C7F]/.test(text)) return 'te'
   if (/[\u0900-\u097F]/.test(text)) return 'hi'
+  // Plain English sentence. Romanised Telugu/Hindi ("naku current ledu") has no English
+  // function words, so it keeps the session language.
+  const words = text.toLowerCase().match(/[a-z']+/g) ?? []
+  const english = words.filter((w) =>
+    /^(the|a|an|is|are|was|my|i|me|we|our|you|your|what|how|why|when|where|who|which|do|does|did|can|could|should|have|has|not|no|for|to|of|in|on|at|and|or|it|this|that|there|please|since)$/.test(w),
+  ).length
+  if (words.length >= 3 && english >= 2) return 'en'
   return null
 }
 

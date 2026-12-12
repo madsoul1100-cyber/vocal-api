@@ -19,9 +19,77 @@ export function llmConfigured(): boolean {
   return !!process.env.OPENROUTER_API_KEY?.trim()
 }
 
+/** Cheap, fast, multilingual (Telugu / Hindi) default. Override with BHAROSA_MODEL / OPENROUTER_MODEL. */
+const DEFAULT_MODEL = 'anthropic/claude-haiku-5.5'
+/** Tried in order when the configured model is retired, rate limited or down. */
+const DEFAULT_FALLBACK_MODELS = ['anthropic/claude-haiku-5.5', 'deepseek/deepseek-v4.1-flash', 'google/gemini-3.8-flash']
+
 function modelFor(agent: AgentName): string {
   const specific = process.env[`BHAROSA_MODEL_${agent.toUpperCase()}`]?.trim()
-  return specific || process.env.BHAROSA_MODEL?.trim() || process.env.OPENROUTER_MODEL?.trim() || 'google/gemini-2.5-flash'
+  return specific || process.env.BHAROSA_MODEL?.trim() || process.env.OPENROUTER_MODEL?.trim() || DEFAULT_MODEL
+}
+
+/** Models a provider told us are gone (404/410), skipped for an hour so we do not pay a round trip each call. */
+const deadModels = new Map<string, number>()
+const DEAD_MODEL_TTL_MS = 60 * 60_000
+
+function modelChain(agent: AgentName): string[] {
+  const fallbacks = (process.env.OPENROUTER_FALLBACK_MODELS?.split(',') ?? DEFAULT_FALLBACK_MODELS)
+    .map((m) => m.trim())
+    .filter(Boolean)
+  const chain = [...new Set([modelFor(agent), ...fallbacks])]
+  const now = Date.now()
+  const alive = chain.filter((m) => (deadModels.get(m) ?? 0) < now)
+  return alive.length ? alive : chain
+}
+
+/**
+ * POST /chat/completions, walking the model chain. A retired model (404/410), rate limit (429),
+ * provider error (5xx) or network failure moves on to the next model; other errors stop.
+ * A 400 caused by the `reasoning` switch is retried once without it on the same model.
+ */
+async function postChat(args: {
+  agent: AgentName
+  apiKey: string
+  payload: Record<string, unknown>
+  timeoutMs: number
+}): Promise<{ res: Response; model: string }> {
+  const chain = modelChain(args.agent)
+  let lastError = 'no model available'
+  for (const model of chain) {
+    const send = (body: Record<string, unknown>) =>
+      fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${args.apiKey}`,
+          'X-Title': `Bharosa ${args.agent}`,
+        },
+        body: JSON.stringify({ ...body, model }),
+        signal: AbortSignal.timeout(args.timeoutMs),
+      })
+    try {
+      let res = await send(args.payload)
+      if (res.status === 400 && 'reasoning' in args.payload) {
+        const { reasoning: _reasoning, ...plain } = args.payload
+        res = await send(plain)
+      }
+      if (res.ok) return { res, model }
+      const text = await res.text().catch(() => '')
+      lastError = `OpenRouter ${res.status} (${model}): ${text.slice(0, 300)}`
+      if (res.status === 404 || res.status === 410) deadModels.set(model, Date.now() + DEAD_MODEL_TTL_MS)
+      if (res.status === 404 || res.status === 410 || res.status === 429 || res.status >= 500) {
+        console.warn(`[bharosa:ai] ${lastError.slice(0, 200)} — trying next model`)
+        continue
+      }
+      throw new Error(lastError)
+    } catch (err) {
+      if (err instanceof Error && err.message === lastError) throw err
+      lastError = `OpenRouter request failed (${model}): ${err instanceof Error ? err.message : String(err)}`
+      console.warn(`[bharosa:ai] ${lastError.slice(0, 200)} — trying next model`)
+    }
+  }
+  throw new Error(lastError)
 }
 
 export interface AiRunContext {
@@ -114,18 +182,17 @@ function extractJson(text: string): unknown {
  * fails safely (ok:false) so callers route the work to a human queue.
  */
 export async function llmJson<S extends z.ZodTypeAny>(args: LlmJsonArgs<S>): Promise<LlmJsonResult<z.infer<S>>> {
-  const model = modelFor(args.agent)
   const started = Date.now()
   const apiKey = process.env.OPENROUTER_API_KEY?.trim()
 
   if (!apiKey) {
-    return { ok: false, error: 'OPENROUTER_API_KEY not configured', runId: null, model }
+    return { ok: false, error: 'OPENROUTER_API_KEY not configured', runId: null, model: modelFor(args.agent) }
   }
 
   let raw: unknown
+  let model = modelFor(args.agent)
   try {
     const payload: Record<string, unknown> = {
-      model,
       messages: [
         { role: 'system', content: `${args.system}\n\nRespond with a single JSON object only. No prose, no code fences.` },
         { role: 'user', content: args.user },
@@ -136,26 +203,9 @@ export async function llmJson<S extends z.ZodTypeAny>(args: LlmJsonArgs<S>): Pro
     }
     // Guide classification uses tiny token limits; hidden thinking tokens would eat them and return empty JSON.
     if (args.agent === 'guide') payload.reasoning = { enabled: false }
-    const post = (body: Record<string, unknown>) =>
-      fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${apiKey}`,
-          'X-Title': `Bharosa ${args.agent}`,
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(args.timeoutMs ?? 30_000),
-      })
-    let res = await post(payload)
-    if (res.status === 400 && 'reasoning' in payload) {
-      const { reasoning: _reasoning, ...plain } = payload
-      res = await post(plain)
-    }
-    if (!res.ok) {
-      const body = await res.text().catch(() => '')
-      throw new Error(`OpenRouter ${res.status}: ${body.slice(0, 300)}`)
-    }
+    const sent = await postChat({ agent: args.agent, apiKey, payload, timeoutMs: args.timeoutMs ?? 30_000 })
+    const res = sent.res
+    model = sent.model
     const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> }
     const content = data.choices?.[0]?.message?.content ?? ''
     if (!content.trim()) throw new Error('Empty AI response')
@@ -203,7 +253,7 @@ export async function llmText(args: {
   /** Live web grounding via OpenRouter (prices, ratings, local listings). */
   enableWebSearch?: boolean
 }): Promise<{ ok: true; text: string; truncated: boolean } | { ok: false; error: string }> {
-  const model = modelFor(args.agent)
+  let model = modelFor(args.agent)
   const started = Date.now()
   const apiKey = process.env.OPENROUTER_API_KEY?.trim()
   if (!apiKey) return { ok: false, error: 'OPENROUTER_API_KEY not configured' }
@@ -214,7 +264,6 @@ export async function llmText(args: {
   }
 
   const body: Record<string, unknown> = {
-    model,
     messages: [{ role: 'system', content: args.system }, ...messages],
     temperature: args.temperature ?? 0.35,
     max_tokens: args.maxTokens ?? 180,
@@ -230,30 +279,15 @@ export async function llmText(args: {
 
   type ChatResponse = { choices?: Array<{ message?: { content?: string }; finish_reason?: string | null }> }
 
-  async function call(payload: Record<string, unknown>): Promise<Response> {
-    return fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-        'X-Title': `Bharosa ${args.agent}`,
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(args.enableWebSearch ? 45_000 : 25_000),
-    })
-  }
-
   try {
-    let res = await call(body)
-    if (res.status === 400 && 'reasoning' in body) {
-      // A provider that rejects the reasoning switch: retry once without it.
-      const { reasoning: _reasoning, ...plain } = body
-      res = await call(plain)
-    }
-    if (!res.ok) {
-      const body = await res.text().catch(() => '')
-      throw new Error(`OpenRouter ${res.status}: ${body.slice(0, 300)}`)
-    }
+    const sent = await postChat({
+      agent: args.agent,
+      apiKey,
+      payload: body,
+      timeoutMs: args.enableWebSearch ? 45_000 : 25_000,
+    })
+    const res = sent.res
+    model = sent.model
     const data = (await res.json()) as ChatResponse
     const choice = data.choices?.[0]
     const text = (choice?.message?.content ?? '').trim()

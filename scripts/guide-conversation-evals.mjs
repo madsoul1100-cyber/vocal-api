@@ -152,11 +152,12 @@ for (const run of [1, 2, 3]) {
 CHATS.push({
   id: 'R-T06',
   type: 'regression',
-  title: 'T-06 Refusal style',
+  // Since guide.bharosa.v9 general questions are answered, not redirected: helpful, chat-sized, no scolding.
+  title: 'T-06 General question answered (was: refusal style)',
   turns: [
     {
       user: 'suggest a good movie to watch tonight',
-      expect: { maxSentences: 3, maxChars: 380, mustNot: [SCOLD, /ChatGPT/i], minLen: 30, noListDump: true },
+      expect: { maxChars: 900, mustNot: [SCOLD, /ChatGPT/i, /outside (what i do|my scope)|can'?t help with that/i], minLen: 60 },
     },
   ],
 })
@@ -350,7 +351,9 @@ function scoreTurn(reply, data, expect, state, userText) {
   }
   for (const re of expect.mustInclude || []) if (!re.test(reply)) fails.push(`Q1 missing ${re}`)
   for (const re of expect.mustNot || []) if (re.test(reply)) fails.push(`mustNot hit ${re}`)
-  if (expect.noNameAsk && NAME_ASK.test(reply)) fails.push('T-01/02/03 asked for a name')
+  // "you don't need to share your name" is reassurance, not a name ask.
+  const nameProbe = reply.replace(/(don'?t|do not|no) need to (share|give|tell)[^.?!]*name/gi, ' ')
+  if (expect.noNameAsk && NAME_ASK.test(nameProbe)) fails.push('T-01/02/03 asked for a name')
   if (expect.noAnythingElse && ANYTHING_ELSE.test(reply)) fails.push('T-07 stock "anything else?" sign-off')
   if (expect.endsComplete && !endsComplete(reply)) fails.push(`T-05 reply cut off: "...${reply.slice(-30)}"`)
   if (expect.maxSentences && sentenceCount(reply) > expect.maxSentences) fails.push(`T-06 ${sentenceCount(reply)} sentences (> ${expect.maxSentences})`)
