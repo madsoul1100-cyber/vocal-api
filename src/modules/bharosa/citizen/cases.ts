@@ -176,7 +176,9 @@ export async function getMyCase(citizen: CitizenRow, ticketId: string, lang: Lan
     verification_status: t.verification_status,
     routing_status: t.routing_status,
     actions: {
-      approve_communications: visibleComms.filter((c) => c.approval_by === 'citizen' && c.status === 'pending_approval').map((c) => c.id),
+      approve_communications: visibleComms
+        .filter((c) => c.approval_by === 'citizen' && c.status === 'pending_approval' && !(c.summary_json as { moderation?: { blocked?: boolean } } | null)?.moderation?.blocked)
+        .map((c) => c.id),
       can_request_authority_email: canRequestAuthorityEmail(t, visibleComms),
       respond_requested: t.sub_status === 'awaiting_citizen_response' || t.sub_status === 'awaiting_documents_evidence',
       can_give_feedback: t.stage === 'closed' && !t.citizen_feedback_json,
@@ -273,6 +275,11 @@ export async function requestSocialPost(citizen: CitizenRow, ticketId: string, b
   const comms = await listCommunicationsForTicket(t.organization_id, t.id)
   if (comms.some((c) => c.channel === 'social_post' && c.status === 'pending_approval')) {
     throw new HttpError(409, 'You already have a post waiting for approval', 'ALREADY_DRAFTED')
+  }
+  // Each draft is a paid AI call: cap them per case per day, whatever happened to the earlier ones.
+  const dayAgo = Date.now() - 86_400_000
+  if (comms.filter((c) => c.channel === 'social_post' && new Date(c.created_at).getTime() > dayAgo).length >= 3) {
+    throw new HttpError(429, 'You have asked for enough posts today. Try again tomorrow.', 'POST_LIMIT')
   }
   const language: Language = body.language === 'en' ? 'en' : body.language === 'te' ? 'te' : t.language === 'en' ? 'en' : 'te'
   const draft = await createDraftCommunication({

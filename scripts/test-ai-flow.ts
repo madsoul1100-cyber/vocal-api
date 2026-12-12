@@ -1093,10 +1093,10 @@ describe('outgoing draft moderation', () => {
 
 describe('delivery mode: platform or self', () => {
   const insert = async (ticketId: string, o: { channel?: string; mode: string; body?: string; purpose?: string }) => (await q<{ id: string }>(
-    `INSERT INTO communications (organization_id, ticket_id, channel, direction, purpose, status, approval_by, language, subject, body, recipients_json, delivery_mode)
-     VALUES ($1,$2,$3,'outbound',$4,'pending_approval','citizen','en','Street light MYL-1',$5,$6::jsonb,$7) RETURNING id`,
+    `INSERT INTO communications (organization_id, ticket_id, channel, direction, purpose, status, approval_by, language, subject, body, recipients_json, delivery_mode, created_by_citizen_id)
+     VALUES ($1,$2,$3,'outbound',$4,'pending_approval','citizen','en','Street light MYL-1',$5,$6::jsonb,$7,$8) RETURNING id`,
     [orgId, ticketId, o.channel ?? 'email', o.purpose ?? 'authority_complaint', o.body ?? 'Dear Sir, the street light near pole 42 is not working. Please repair it.',
-      o.channel === 'social_post' ? '[]' : '[{"name":"Office","email":"office@example.gov","kind":"to"},{"name":"Boss","email":"boss@example.gov","kind":"cc"}]', o.mode]))[0].id
+      o.channel === 'social_post' ? '[]' : '[{"name":"Office","email":"office@example.gov","kind":"to"},{"name":"Boss","email":"boss@example.gov","kind":"cc"}]', o.mode, citizenId]))[0].id
   const cleanup = async () => {
     await q(`DELETE FROM jobs WHERE job_type IN ('send_communication','ai_case_review','post_case_create')`)
   }
@@ -1155,6 +1155,59 @@ describe('delivery mode: platform or self', () => {
     const h = comms.citizenView(await comms.getCommunication(orgId, c)).handoff as { body: string; mailto_url: string | null }
     assert.equal(h.mailto_url, null)
     assert.ok(h.body.length > 2000)
+    await cleanup()
+  })
+})
+
+describe('review fixes: edits, ownership and double taps', () => {
+  const insert = async (ticketId: string, o: { mode?: string; body?: string; approvalBy?: string; citizen?: boolean; channel?: string }) => (await q<{ id: string }>(
+    `INSERT INTO communications (organization_id, ticket_id, channel, direction, purpose, status, approval_by, language, subject, body, recipients_json, delivery_mode, created_by_citizen_id)
+     VALUES ($1,$2,$3,'outbound','authority_complaint','pending_approval',$4,'en','Light',$5,'[{"name":"Office","email":"office@example.gov","kind":"to"}]'::jsonb,$6,$7) RETURNING id`,
+    [orgId, ticketId, o.channel ?? 'email', o.approvalBy ?? 'citizen', o.body ?? 'Please repair the light near pole 42.', o.mode ?? 'platform', o.citizen === false ? null : citizenId]))[0].id
+  const cleanup = () => q(`DELETE FROM jobs WHERE job_type IN ('send_communication','ai_case_review','post_case_create')`)
+
+  it('editing a self-send draft keeps it self-send (never queued for us to send)', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    const c = await insert(id, { mode: 'self' })
+    const edited = await comms.editCommunication({ orgId, id: c, editorCitizenId: citizenId, patch: { body: 'Please repair the light today.' } })
+    assert.equal(edited.delivery_mode, 'self')
+    const approved = await comms.approveCommunication({ orgId, id: edited.id, approverCitizenId: citizenId })
+    assert.equal(approved.status, 'approved')
+    assert.equal((await q(`SELECT 1 FROM jobs WHERE job_type = 'send_communication'`)).length, 0)
+    await cleanup()
+  })
+
+  it('editing re-checks the text: a fixed draft can be approved, a worsened one is flagged', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    const bad = await insert(id, { body: 'You bastards' })
+    await q(`UPDATE communications SET summary_json = '{"moderation":{"blocked":true,"reasons":["abuse"],"warnings":[]}}'::jsonb WHERE id = $1`, [bad])
+    const fixed = await comms.editCommunication({ orgId, id: bad, editorCitizenId: citizenId, patch: { body: 'Please repair the light.' } })
+    assert.equal(comms.citizenView(fixed).blocked, false)
+    assert.equal((await comms.approveCommunication({ orgId, id: fixed.id, approverCitizenId: citizenId })).status, 'queued')
+
+    const ok = await insert(id, {})
+    const worse = await comms.editCommunication({ orgId, id: ok, editorCitizenId: citizenId, patch: { body: 'You bastards, fix it' } })
+    assert.equal(comms.citizenView(worse).blocked, true)
+    await cleanup()
+  })
+
+  it('a citizen cannot mark a staff-made post as sent, and a double tap counts once', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    const staffPost = await insert(id, { channel: 'social_post', approvalBy: 'staff', citizen: false, mode: 'platform' })
+    await q(`UPDATE communications SET status = 'approved' WHERE id = $1`, [staffPost])
+    await assert.rejects(() => comms.markSelfSent({ orgId, id: staffPost, citizenId }), (e: { status?: number; code?: string }) => e.status === 409 || e.status === 403)
+
+    const mine = await insert(id, { mode: 'self' })
+    await comms.approveCommunication({ orgId, id: mine, approverCitizenId: citizenId })
+    await Promise.all([comms.markSelfSent({ orgId, id: mine, citizenId }), comms.markSelfSent({ orgId, id: mine, citizenId })].map((p) => p.catch(() => undefined)))
+    const events = await q(`SELECT 1 FROM case_events WHERE ticket_id = $1 AND event_type = 'authority_email_sent'`, [id])
+    assert.ok(events.length <= 1, 'after-send steps ran at most once')
     await cleanup()
   })
 })

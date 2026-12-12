@@ -191,6 +191,10 @@ export async function createDraftCommunication(args: {
     followUpNumber,
     instructions: args.instructions,
   })
+  if (args.format === 'social_post') {
+    // X allows 280 characters; keep every language version inside that.
+    for (const v of Object.values(content.versions)) if (v.body.length > 280) v.body = `${v.body.slice(0, 279).trimEnd()}…`
+  }
   const primary = content.versions[args.language]
   const threadKey = args.followUpOf?.thread_key ?? (channel === 'email' ? newThreadKey() : null)
 
@@ -207,13 +211,19 @@ export async function createDraftCommunication(args: {
       args.escalationLevel ?? args.followUpOf?.escalation_level ?? 1, runId,
       args.createdByUserId ?? null, args.createdByCitizenId ?? null,
       JSON.stringify({ format: args.format, ai_fallback: fallback, warnings: content.warnings }),
-      // A social post is never sent by us: the citizen posts it from their own account.
-      channel === 'social_post' ? 'self' : (args.deliveryMode ?? 'platform'),
+      // A citizen's social post is never sent by us: they post it from their own account.
+      channel === 'social_post' && args.approvalBy === 'citizen' ? 'self' : (args.deliveryMode ?? 'platform'),
     ],
   )
   const comm = res.rows[0]
   await addCommEvent(comm.id, 'created', { userId: args.createdByUserId, citizenId: args.createdByCitizenId, data: { ai_run_id: runId, fallback } })
-  const mod = await moderationOf(comm)
+  let mod: ModerationResult = { blocked: false, reasons: [], warnings: [] }
+  try {
+    mod = await moderationOf(comm)
+  } catch (err) {
+    // Approval and sending re-check, so a failure here only leaves the stored result empty.
+    console.error('[comms] moderation failed on create:', err instanceof Error ? err.message : err)
+  }
   await dbQuery(`UPDATE communications SET summary_json = COALESCE(summary_json, '{}'::jsonb) || $2::jsonb WHERE id = $1`, [comm.id, JSON.stringify({ moderation: mod })])
   comm.summary_json = { ...(comm.summary_json as Record<string, unknown> | null), moderation: mod } as typeof comm.summary_json
   if (mod.blocked) {
@@ -271,16 +281,20 @@ export async function editCommunication(args: {
   const res = await dbQuery<CommunicationRow>(
     `INSERT INTO communications (organization_id, ticket_id, task_id, channel, direction, purpose, status, approval_by,
         language, subject, body, translations_json, recipients_json, thread_key, version, previous_version_id,
-        follow_up_of_id, follow_up_count, escalation_level, ai_run_id, created_by_user_id, created_by_citizen_id, summary_json)
+        follow_up_of_id, follow_up_count, escalation_level, ai_run_id, created_by_user_id, created_by_citizen_id, summary_json, delivery_mode)
      SELECT organization_id, ticket_id, task_id, channel, direction, purpose, 'pending_approval', approval_by,
         $2, $3, $4, $5, $6, thread_key, version + 1, id,
         follow_up_of_id, follow_up_count, escalation_level, ai_run_id, created_by_user_id, created_by_citizen_id,
-        COALESCE(summary_json, '{}'::jsonb) || jsonb_build_object('human_edited', true)
+        COALESCE(summary_json, '{}'::jsonb) || jsonb_build_object('human_edited', true), delivery_mode
      FROM communications WHERE id = $1
      RETURNING *`,
     [old.id, language, subject, body, JSON.stringify(translations), JSON.stringify(recipients)],
   )
   const next = res.rows[0]
+  // The old result described the old text: re-check, so a fixed draft can be approved and a worsened one is flagged.
+  const mod = await moderationOf(next)
+  await dbQuery(`UPDATE communications SET summary_json = COALESCE(summary_json, '{}'::jsonb) || $2::jsonb WHERE id = $1`, [next.id, JSON.stringify({ moderation: mod })])
+  next.summary_json = { ...(next.summary_json as Record<string, unknown> | null), moderation: mod } as typeof next.summary_json
   await addCommEvent(next.id, 'edited', { userId: args.editorUserId, citizenId: args.editorCitizenId, data: { previous_version_id: old.id } })
   if (old.ai_run_id) {
     await dbQuery(`UPDATE ai_runs SET review_decision = 'edited', reviewed_at = now(), reviewed_by = $2 WHERE id = $1 AND review_decision IS NULL`, [
@@ -384,8 +398,11 @@ export async function markSentManually(args: { orgId: string; id: string; userId
 export async function markSelfSent(args: { orgId: string; id: string; citizenId: string }) {
   const comm = await getCommunication(args.orgId, args.id)
   if (comm.delivery_mode !== 'self') throw new HttpError(409, 'This message is sent by us, not by you', 'NOT_SELF_DELIVERY')
+  if (comm.approval_by !== 'citizen' || comm.created_by_citizen_id !== args.citizenId) throw new HttpError(403, 'Not your message')
   if (comm.status !== 'approved') throw new HttpError(409, 'Approve the message first', 'NOT_APPROVED')
-  await dbQuery(`UPDATE communications SET status = 'sent', sent_at = now(), provider = 'self', updated_at = now() WHERE id = $1`, [comm.id])
+  // Conditional update: two quick taps must not both run the after-send steps.
+  const won = await dbQuery(`UPDATE communications SET status = 'sent', sent_at = now(), provider = 'self', updated_at = now() WHERE id = $1 AND status = 'approved' RETURNING id`, [comm.id])
+  if (!won.rowCount) return
   await addCommEvent(comm.id, 'sent', { citizenId: args.citizenId, provider: 'self' })
   if (comm.ticket_id) await afterSent(args.orgId, { ...comm, status: 'sent', sent_at: new Date().toISOString() })
 }
@@ -486,7 +503,7 @@ async function afterSent(orgId: string, comm: CommunicationRow) {
     }
   }
 
-  if (comm.task_id && isAuthorityThread) {
+  if (comm.task_id && isAuthorityThread && comm.delivery_mode !== 'self') {
     await dbQuery(
       `UPDATE tasks SET status = 'waiting_for_reply', updated_at = now() WHERE id = $1 AND status NOT IN ('closed','cancelled')`,
       [comm.task_id],

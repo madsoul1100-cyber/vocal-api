@@ -15,11 +15,23 @@ describe('moderateDraft', () => {
     assert.ok(check('Fix it or I will burn this office down').reasons.includes('threat'))
     assert.ok(check('You will regret this').reasons.includes('threat'))
     assert.equal(check('A neighbour said he would kill me if I complain. Please send police.').blocked, false)
+    for (const ok of [
+      'Fix the transformer, otherwise it may burn nearby houses',
+      'otherwise patients lose blood',
+      'you will pay the pending wages',
+      'we will beat the monsoon',
+    ]) assert.equal(check(ok).blocked, false, ok)
   })
 
   it('blocks Aadhaar and PAN numbers but keeps ticket numbers, dates and coordinates', () => {
-    assert.ok(check('My Aadhaar is 1234 5678 9012').reasons.includes('personal_id'))
+    assert.ok(check('My Aadhaar is 2345 6789 0123').reasons.includes('personal_id'))
     assert.ok(check('PAN ABCDE1234F').reasons.includes('personal_id'))
+    assert.ok(check('Aadhaar 234567890123').reasons.includes('personal_id'), 'plain digits count when the text says Aadhaar')
+    assert.ok(check('2345.6789.0123').reasons.includes('personal_id'), 'dotted groups')
+    assert.ok(check('Aadhaar ౨౩౪౫ ౬౭౮౯ ౦౧౨౩').reasons.includes('personal_id'), 'Telugu digits')
+    // a mobile with 91 in front, a bank account and a number starting with 1 are not Aadhaar
+    assert.equal(check('Call 919876543210 about it').blocked, false)
+    assert.equal(check('Account number 123456789012 was debited').blocked, false)
     assert.equal(check('Ticket MYL-2026-00012 raised on 2026-12-12 at 17.385044, 78.486671').blocked, false)
   })
 
