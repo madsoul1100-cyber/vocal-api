@@ -859,3 +859,53 @@ describe('Tracker, subtasks and the resolution loop', () => {
     assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND trigger_type = 'ai_rounds_exhausted'`, [id])).length, 1)
   })
 })
+
+describe('quiet citizens: reminders and auto-close', () => {
+  const ageCitizen = async (id: string, days: number) => {
+    await q(`UPDATE tickets SET created_at = now() - make_interval(days => $2) WHERE id = $1`, [id, days])
+    await q(`UPDATE case_ai_messages SET created_at = now() - make_interval(days => $2) WHERE ticket_id = $1`, [id, days])
+  }
+
+  it('reminds at day 3 and day 7 once each, closes at day 14, and the citizen can reopen', async () => {
+    reset()
+    const { followUpQuietAiCases } = await import('../src/modules/bharosa/aiflow/followups.js')
+    const { reopenCase } = await import('../src/modules/bharosa/citizen/cases.js')
+    const id = await newTicket()
+    await orch.runCaseReview(orgId, id)
+    const reminders = async () => (await q(`SELECT 1 FROM case_ai_messages WHERE ticket_id = $1 AND body LIKE 'We have not heard from you%'`, [id])).length
+
+    assert.deepEqual(await followUpQuietAiCases(orgId), { reminded: 0, closed: 0 }, 'a fresh case is left alone')
+    await ageCitizen(id, 4)
+    assert.deepEqual(await followUpQuietAiCases(orgId), { reminded: 1, closed: 0 })
+    assert.deepEqual(await followUpQuietAiCases(orgId), { reminded: 0, closed: 0 }, 'day-3 reminder is sent once')
+    await ageCitizen(id, 8)
+    assert.equal((await followUpQuietAiCases(orgId)).reminded, 1)
+    assert.equal((await followUpQuietAiCases(orgId)).reminded, 0)
+    assert.equal(await reminders(), 2)
+
+    await ageCitizen(id, 15)
+    assert.deepEqual(await followUpQuietAiCases(orgId), { reminded: 0, closed: 1 })
+    const t = (await q<{ stage: string; sub_status: string; outcome: string }>(`SELECT stage, sub_status, outcome FROM tickets WHERE id = $1`, [id]))[0]
+    assert.deepEqual(t, { stage: 'closed', sub_status: 'citizen_unresponsive_closed', outcome: 'citizen_unresponsive' })
+
+    await reopenCase(citizenRow(citizenId), id, { reason: 'I was away, still need help' })
+    assert.equal((await q<{ stage: string }>(`SELECT stage FROM tickets WHERE id = $1`, [id]))[0].stage, 'in_progress')
+    await q(`DELETE FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])
+  })
+
+  it('a citizen reply resets the clock, and cases with support are never auto-closed', async () => {
+    reset()
+    const { followUpQuietAiCases } = await import('../src/modules/bharosa/aiflow/followups.js')
+    const id = await newTicket()
+    await orch.runCaseReview(orgId, id)
+    await ageCitizen(id, 10)
+    await orch.postFlowMessage({ orgId, ticketId: id, role: 'citizen', body: 'Still here', language: 'en' })
+    assert.deepEqual(await followUpQuietAiCases(orgId), { reminded: 0, closed: 0 })
+
+    script.safety = [{ verdict: 'needs_human', category: 'emergency', reason: 'x', confidence: 1 }]
+    const handed = await newTicket()
+    await orch.runCaseReview(orgId, handed)
+    await ageCitizen(handed, 20)
+    assert.deepEqual(await followUpQuietAiCases(orgId), { reminded: 0, closed: 0 })
+  })
+})

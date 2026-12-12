@@ -4,6 +4,7 @@ import { createEscalation } from './escalations.js'
 import { createDraftCommunication, resolveRecipients, type CommunicationRow } from '../comms/communications.js'
 import { findEscalationContact } from '../directory/routing.js'
 import { realertStaleAiEscalations } from '../aiflow/alerts.js'
+import { followUpQuietAiCases } from '../aiflow/followups.js'
 
 async function threadText(threadKey: string | null): Promise<string | null> {
   if (!threadKey) return null
@@ -111,6 +112,13 @@ export async function sweepEscalations(orgId: string): Promise<Record<string, nu
   } catch (err) {
     // A bad alert setting must never stop the SLA, overdue-task and no-reply checks below.
     console.error('[sweeps] AI re-alert failed:', err instanceof Error ? err.message : err)
+  }
+  try {
+    const q = await followUpQuietAiCases(orgId)
+    if (q.reminded) counts.ai_reminder = q.reminded
+    if (q.closed) counts.ai_auto_closed = q.closed
+  } catch (err) {
+    console.error('[sweeps] AI follow-ups failed:', err instanceof Error ? err.message : err)
   }
 
   const overdue = await dbQuery<{ id: string; title: string; ticket_id: string | null; owner_name: string | null }>(
