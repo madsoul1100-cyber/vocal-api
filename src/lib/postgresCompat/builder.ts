@@ -425,7 +425,22 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
     if (embed === 'USER_RELATIONS') {
       const { sql: where, params } = buildWhere(this.prefixWhere('u'))
       baseSql = sqlForUserWithRelations(where)
+      if (this.orderCol) {
+        baseSql += ` ORDER BY u.${this.orderCol} ${this.orderAsc ? 'ASC' : 'DESC'}`
+      }
+      const filterParams = params.length
+      if (this.limitN != null) {
+        baseSql += ` LIMIT $${params.length + 1} OFFSET $${params.length + 2}`
+        params.push(this.limitN, this.offsetN ?? 0)
+      }
       const res = await dbQuery(baseSql, params)
+      if (this.countExact) {
+        const countRes = await dbQuery<{ c: string }>(
+          `SELECT COUNT(*)::text AS c FROM users u WHERE ${where}`,
+          params.slice(0, filterParams),
+        )
+        return this.finishSelect(res.rows as T[], Number(countRes.rows[0]?.c ?? 0))
+      }
       return this.finishSelect(res.rows as T[], res.rowCount)
     }
 
