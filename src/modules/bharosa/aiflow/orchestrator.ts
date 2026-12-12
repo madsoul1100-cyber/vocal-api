@@ -7,6 +7,7 @@ import { getBharosaSettings } from '../settings.js'
 import { budgetExceeded } from './budget.js'
 import { sendSupportAlert } from './alerts.js'
 import { runReviewerBot, runSafetyBot, type CaseContext } from './bots.js'
+import { runTrackerBot } from './tracker.js'
 import { hasPlan, renderPlanMessage, runAdvisorBot, runPlannerBot, saveSubtasks } from './planning.js'
 
 type Lang = 'te' | 'en'
@@ -104,7 +105,7 @@ async function setStage(ticketId: string, stage: string, sub: string, reason: st
 }
 
 /** Close a case the AI will not act on. The citizen can still reopen it within the reopen window. */
-async function closeCase(ticketId: string, subStatus: string, outcome: string, reason: string) {
+export async function closeCase(ticketId: string, subStatus: string, outcome: string, reason: string) {
   await setStage(ticketId, 'closed', subStatus, reason)
   await dbQuery(`UPDATE tickets SET outcome = $2, closed_at = now(), updated_at = now() WHERE id = $1`, [ticketId, outcome])
 }
@@ -112,7 +113,7 @@ async function closeCase(ticketId: string, subStatus: string, outcome: string, r
 /** Hand the case to customer support: escalation + a citizen message + (optionally) a status change. */
 async function handToSupport(a: {
   orgId: string; ticketId: string; lang: Lang; trigger: EscalationTrigger; reason: string; message: string
-  subStatus?: string; bot?: 'safety' | 'reviewer' | 'planner'; aiRunId?: string | null
+  subStatus?: string; bot?: 'safety' | 'reviewer' | 'planner' | 'tracker'; aiRunId?: string | null
 }) {
   const escalationId = await createEscalation({
     orgId: a.orgId, ticketId: a.ticketId, target: 'gro', trigger: a.trigger, reason: a.reason,
@@ -124,6 +125,11 @@ async function handToSupport(a: {
   const sub = a.subStatus ?? 'support_required_from_specialist'
   const stage = sub === 'critical_immediate_attention' ? 'to_do' : sub === 'support_required_from_specialist' ? 'in_progress' : 'on_hold'
   await setStage(a.ticketId, stage, sub, `AI flow: ${a.reason}`)
+}
+
+/** The citizen said "not resolved" a second time: a person takes over. */
+export async function handOverRoundsExhausted(orgId: string, ticketId: string, lang: Lang) {
+  await handToSupport({ orgId, ticketId, lang, trigger: 'ai_rounds_exhausted', reason: 'Citizen still says the problem is not resolved after two rounds', message: SUPPORT_NOTIFIED[lang], bot: 'tracker' })
 }
 
 /** Planner then Advisor. A failed Planner hands the case to support; a failed Advisor only leaves the steps marked "double-check". */
@@ -214,6 +220,21 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
       subStatus: emergency ? 'critical_immediate_attention' : 'unsafe_to_intervene', bot: 'safety', aiRunId: safety.runId,
     })
     return { handed_to_support: safety.data.category }
+  }
+
+  // Once a plan exists the citizen is talking to the Tracker (case facts only), not being reviewed again.
+  if (await hasPlan(ticketId)) {
+    const tracked = await retry(() => runTrackerBot(ctx))
+    if (!tracked.ok) {
+      await handToSupport({ orgId, ticketId, lang, trigger: 'ai_failure', reason: `Tracker bot failed: ${tracked.error}`.slice(0, 500), message: AI_TROUBLE[lang], bot: 'tracker' })
+      return { handed_to_support: 'tracker_failed' }
+    }
+    if (tracked.data.needs_human) {
+      await handToSupport({ orgId, ticketId, lang, trigger: 'ai_needs_human', reason: (tracked.data.reason || 'Tracker: needs a person').slice(0, 500), message: SUPPORT_NOTIFIED[lang], bot: 'tracker', aiRunId: tracked.runId })
+      return { handed_to_support: 'tracker_needs_human' }
+    }
+    await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'tracker', body: tracked.data.reply, language: lang, aiRunId: tracked.runId })
+    return { decision: 'tracker_reply' }
   }
 
   const review = await retry(() => runReviewerBot(ctx))

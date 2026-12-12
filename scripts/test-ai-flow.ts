@@ -32,7 +32,8 @@ const ADVICE = { advice: [
   { index: 1, steps: ['Tell them the pole number and the road.', 'Ask for a complaint number.'], uncertain: true },
   { index: 2, steps: ['Reply here if it is still not fixed.'], uncertain: false },
 ] }
-const defaultReply = (agent: string) => (agent === 'safety' ? SAFE : agent === 'planner' ? PLAN : agent === 'advisor' ? ADVICE : ACCEPT)
+const TRACK = { reply: 'No steps are finished yet. Please start with the photo.', needs_human: false, reason: '' }
+const defaultReply = (agent: string) => (agent === 'safety' ? SAFE : agent === 'planner' ? PLAN : agent === 'advisor' ? ADVICE : agent === 'tracker' ? TRACK : ACCEPT)
 
 const server = http.createServer((req, res) => {
   let raw = ''
@@ -781,5 +782,80 @@ describe('Planner and Advisor', () => {
     await sweepEscalations(orgId)
     const bad = await q(`SELECT trigger_type FROM escalations WHERE ticket_id = $1 AND trigger_type IN ('task_unassigned','task_overdue','sla_breach')`, [id])
     assert.equal(bad.length, 0)
+  })
+})
+
+describe('Tracker, subtasks and the resolution loop', () => {
+  const taskIds = async (id: string) => (await q<{ id: string }>(`SELECT t.id FROM tasks t JOIN task_tickets tt ON tt.task_id = t.id WHERE tt.ticket_id = $1 ORDER BY t.sort_order`, [id])).map((r) => r.id)
+  const planned = async () => { const id = await newTicket(); await orch.runCaseReview(orgId, id); return id }
+  const finishAll = async (id: string) => { for (const t of await taskIds(id)) await thread.setSubtaskStatus(citizenRow(citizenId), id, t, { status: 'done' }) }
+  const dropJobs = (id: string) => q(`DELETE FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])
+
+  it('after the plan, a citizen message is answered by the Tracker from case facts, not reviewed again', async () => {
+    reset()
+    const id = await planned()
+    await orch.postFlowMessage({ orgId, ticketId: id, role: 'citizen', body: 'Any news?', language: 'en' })
+    assert.deepEqual(await orch.runCaseReview(orgId, id), { decision: 'tracker_reply' })
+    assert.equal(calls.filter((c) => c.agent === 'reviewer').length, 1, 'the reviewer ran only for the first review')
+    assert.match(calls.filter((c) => c.agent === 'tracker').at(-1)!.user, /Progress: 0 of 3 steps finished/)
+    const last = (await thread.getThread(citizenRow(citizenId), id)).messages.at(-1)!
+    assert.equal(last.bot, 'tracker')
+  })
+
+  it('hands to support when the Tracker says a person is needed', async () => {
+    reset()
+    const id = await planned()
+    script.tracker = [{ reply: 'x', needs_human: true, reason: 'citizen reports a new emergency' }]
+    await orch.postFlowMessage({ orgId, ticketId: id, role: 'citizen', body: 'There is a live wire down now', language: 'en' })
+    await orch.runCaseReview(orgId, id)
+    assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND trigger_type = 'ai_needs_human'`, [id])).length, 1)
+  })
+
+  it('ticking every subtask makes the AI ask if it is resolved; progress and ownership are enforced', async () => {
+    reset()
+    const id = await planned()
+    const ids = await taskIds(id)
+    const one = await thread.setSubtaskStatus(citizenRow(citizenId), id, ids[0], { status: 'done' })
+    assert.deepEqual(one.progress, { done: 1, total: 3, percent: 33 })
+    assert.equal((await thread.getThread(citizenRow(citizenId), id)).resolution_pending, false)
+    await thread.setSubtaskStatus(citizenRow(citizenId), id, ids[1], { status: 'skipped' })
+    await thread.setSubtaskStatus(citizenRow(citizenId), id, ids[2], { status: 'done' })
+    const view = await thread.getThread(citizenRow(citizenId), id)
+    assert.equal(view.resolution_pending, true)
+    assert.equal(view.progress.percent, 100)
+    assert.match(view.messages.at(-1)!.body, /Is your problem resolved/)
+    await assert.rejects(() => thread.setSubtaskStatus(citizenRow(citizenId), id, ids[0], { status: 'bogus' }), /status must be/)
+    await assert.rejects(() => thread.setSubtaskStatus({ id: otherCitizenId, organization_id: orgId } as never, id, ids[0], { status: 'done' }), /not found/i)
+    const again = await orch.runCaseReview(orgId, id)
+    assert.ok(again.skipped, 'nothing new for the bots')
+  })
+
+  it('"yes, resolved" closes the case as resolved, stores the rating and cannot be answered twice', async () => {
+    reset()
+    const id = await planned()
+    await finishAll(id)
+    await thread.answerResolution(citizenRow(citizenId), id, { resolved: true, rating: 5, comment: 'Fixed, thanks' })
+    const t = (await q<{ stage: string; outcome: string; fb: { rating: number; resolved: boolean } }>(`SELECT stage, outcome, citizen_feedback_json AS fb FROM tickets WHERE id = $1`, [id]))[0]
+    assert.equal(t.stage, 'closed'); assert.equal(t.outcome, 'resolved_by_org'); assert.equal(t.fb.rating, 5)
+    await assert.rejects(() => thread.answerResolution(citizenRow(citizenId), id, { resolved: true }), (e: { code?: string }) => e.code === 'NO_RESOLUTION_PENDING')
+    const { getMyCase } = await import('../src/modules/bharosa/citizen/cases.js')
+    assert.equal(((await getMyCase(citizenRow(citizenId), id, 'en')).status as { code: string }).code, 'resolved')
+  })
+
+  it('"not resolved" gives the AI another round, and the second time a person takes over', async () => {
+    reset()
+    const id = await planned()
+    await finishAll(id)
+    const r1 = await thread.answerResolution(citizenRow(citizenId), id, { resolved: false, comment: 'The light is still off' })
+    assert.deepEqual(r1, { closed: false, handed_to_support: false })
+    assert.equal((await q(`SELECT 1 FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])).length, 1)
+    assert.deepEqual(await orch.runCaseReview(orgId, id), { decision: 'tracker_reply' })
+    await dropJobs(id)
+    const ids = await taskIds(id)
+    await thread.setSubtaskStatus(citizenRow(citizenId), id, ids[0], { status: 'open' })
+    await thread.setSubtaskStatus(citizenRow(citizenId), id, ids[0], { status: 'done' })
+    const r2 = await thread.answerResolution(citizenRow(citizenId), id, { resolved: false })
+    assert.equal(r2.handed_to_support, true)
+    assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND trigger_type = 'ai_rounds_exhausted'`, [id])).length, 1)
   })
 })

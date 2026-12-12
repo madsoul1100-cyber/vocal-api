@@ -10,7 +10,9 @@ import { HttpError, num, str, uuid } from '../common.js'
 import { enqueueJob } from '../jobs/queue.js'
 import { getBharosaSettings } from '../settings.js'
 import type { CitizenRow } from '../citizen/auth.js'
-import { postFlowMessage } from './orchestrator.js'
+import { closeCase, handOverRoundsExhausted, postFlowMessage } from './orchestrator.js'
+import { listSubtasks, progressOf, resolutionPending } from './subtasks.js'
+import { recordCaseEvent } from '../cases/events.js'
 
 const GENERIC_TYPES = new Set(['application/octet-stream', 'binary/octet-stream'])
 const baseType = (m: string | null | undefined) => (m ?? '').split(';')[0].trim().toLowerCase()
@@ -54,8 +56,13 @@ export async function getThread(citizen: CitizenRow, ticketId: string) {
     [t.id],
   )
   const last = msgs.rows[msgs.rows.length - 1]
+  const subtasks = await listSubtasks(t.id)
   return {
     ticket_id: t.id,
+    subtasks,
+    progress: progressOf(subtasks),
+    // True while the AI is asking "is this resolved?"; answer with POST /cases/:id/resolution.
+    resolution_pending: t.stage !== 'closed' && (await resolutionPending(t.id)),
     messages: msgs.rows.map((m) => ({ id: m.id, role: m.role, bot: m.bot, body: m.body, language: m.language, attachments: m.attachments_json, created_at: m.created_at })),
     // True while the AI is waiting for the citizen to answer.
     awaiting_citizen: t.stage !== 'closed' && !!last && last.role !== 'citizen',
@@ -136,4 +143,63 @@ export async function completeThreadEvidence(citizen: CitizenRow, ticketId: stri
   })
   await enqueueJob({ type: 'ai_case_review', orgId: t.organization_id, payload: { ticket_id: t.id, message_id: id }, idempotencyKey: `ai_case_review:msg:${id}` })
   return { id: res.rows[0].id }
+}
+
+const ASK = {
+  en: 'All the steps are marked done. Is your problem resolved?',
+  te: 'అన్ని దశలు పూర్తయినట్లు గుర్తించబడ్డాయి. మీ సమస్య పరిష్కారమైందా?',
+} as const
+const THANKS = { en: 'Glad it is resolved. Thank you for using Bharosa.', te: 'సమస్య పరిష్కారమైనందుకు సంతోషం. భరోసా ఉపయోగించినందుకు ధన్యవాదాలు.' } as const
+const STILL_OPEN = { en: 'This is still not resolved.', te: 'ఇది ఇంకా పరిష్కారం కాలేదు.' } as const
+
+/** The citizen ticks a subtask done, skipped or open again. When none are left open, the AI asks if the problem is resolved. */
+export async function setSubtaskStatus(citizen: CitizenRow, ticketId: string, taskId: string, body: Record<string, unknown>) {
+  const t = await loadOwnAiTicket(citizen, ticketId)
+  if (t.stage === 'closed') throw new HttpError(409, 'Case is closed', 'CASE_CLOSED')
+  const wanted = { done: 'closed', skipped: 'cancelled', open: 'in_progress' }[String(body.status)]
+  if (!wanted) throw new HttpError(400, 'status must be done | skipped | open')
+  if (!uuid(taskId)) throw new HttpError(400, 'Invalid subtask id')
+  const upd = await dbQuery(
+    `UPDATE tasks SET status = $3, closed_at = CASE WHEN $3 = 'closed' THEN now() ELSE NULL END, updated_at = now()
+     WHERE id = $1 AND created_by_agent = 'planner' AND id IN (SELECT task_id FROM task_tickets WHERE ticket_id = $2)`,
+    [taskId, t.id, wanted],
+  )
+  if (!upd.rowCount) throw new HttpError(404, 'Subtask not found')
+  const subtasks = await listSubtasks(t.id)
+  if (subtasks.length && subtasks.every((s) => s.status !== 'open') && !(await resolutionPending(t.id))) {
+    const lang = t.language === 'en' ? 'en' : 'te'
+    await postFlowMessage({ orgId: t.organization_id, ticketId: t.id, role: 'bot', bot: 'tracker', body: ASK[lang], language: lang })
+    await recordCaseEvent({ orgId: t.organization_id, ticketId: t.id, type: 'ai_resolution_asked', actorType: 'ai_agent', actorLabel: 'tracker', visibility: 'internal', reason: 'All subtasks finished', data: {} })
+  }
+  return { subtasks, progress: progressOf(subtasks) }
+}
+
+/** Answer to "is this resolved?". Yes closes the case; No gives the AI two more rounds, then a person. */
+export async function answerResolution(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) {
+  const t = await loadOwnAiTicket(citizen, ticketId)
+  if (t.stage === 'closed' || !(await resolutionPending(t.id))) throw new HttpError(409, 'There is no open question to answer', 'NO_RESOLUTION_PENDING')
+  if (typeof body.resolved !== 'boolean') throw new HttpError(400, 'resolved must be true or false')
+  const rating = body.rating === undefined ? null : Number(body.rating)
+  if (rating !== null && (!Number.isInteger(rating) || rating < 1 || rating > 5)) throw new HttpError(400, 'rating must be 1-5')
+  const { flow } = await getBharosaSettings(t.organization_id)
+  const comment = str(body.comment, flow.maxMessageChars)
+  const lang = t.language === 'en' ? 'en' : 'te'
+  const orgId = t.organization_id
+  await recordCaseEvent({ orgId, ticketId: t.id, type: 'ai_resolution_answered', actorType: 'citizen', actorCitizenId: citizen.id, visibility: 'internal', reason: body.resolved ? 'Resolved' : 'Not resolved', data: { rating } })
+
+  if (body.resolved) {
+    await dbQuery(`UPDATE tickets SET citizen_feedback_json = $2 WHERE id = $1`, [t.id, JSON.stringify({ rating, resolved: true, comment, at: new Date().toISOString() })])
+    await closeCase(t.id, 'resolved_by_organization', 'resolved_by_org', 'Citizen confirmed the problem is resolved')
+    await postFlowMessage({ orgId, ticketId: t.id, role: 'bot', bot: 'tracker', body: THANKS[lang], language: lang })
+    return { closed: true }
+  }
+  await recordCaseEvent({ orgId, ticketId: t.id, type: 'ai_resolution_declined', actorType: 'citizen', actorCitizenId: citizen.id, visibility: 'internal', reason: comment ?? 'Not resolved', data: {} })
+  const declined = await dbQuery<{ n: string }>(`SELECT COUNT(*)::text AS n FROM case_events WHERE ticket_id = $1 AND event_type = 'ai_resolution_declined'`, [t.id])
+  if (Number(declined.rows[0].n) >= 2) {
+    await handOverRoundsExhausted(orgId, t.id, lang)
+    return { closed: false, handed_to_support: true }
+  }
+  const id = await postFlowMessage({ orgId, ticketId: t.id, role: 'citizen', body: comment ?? STILL_OPEN[lang], language: t.language })
+  await enqueueJob({ type: 'ai_case_review', orgId, payload: { ticket_id: t.id, message_id: id }, idempotencyKey: `ai_case_review:msg:${id}` })
+  return { closed: false, handed_to_support: false }
 }

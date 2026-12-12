@@ -59,7 +59,7 @@ import {
   rejectCommunication,
 } from '@/modules/bharosa/comms/communications.js'
 import { listPublicFeed } from '@/modules/bharosa/feed/feed.js'
-import { completeThreadEvidence, getThread, issueThreadEvidenceUploadUrl, postMessage } from '@/modules/bharosa/aiflow/thread.js'
+import { answerResolution, completeThreadEvidence, getThread, issueThreadEvidenceUploadUrl, postMessage, setSubtaskStatus } from '@/modules/bharosa/aiflow/thread.js'
 import { translateTexts } from '@/modules/bharosa/ai/translation.js'
 import { handleGuideTurn } from '@/modules/bharosa/guide/agent.js'
 import { sarvamConfigured, synthesizeSpeech, transcribeSpeech } from '@/modules/bharosa/guide/sarvam.js'
@@ -312,6 +312,12 @@ citizen.get('/cases/:id/thread', route(async (req, res) => {
 }))
 citizen.post('/cases/:id/messages', rateLimit({ windowMs: 60_000, max: 12, key: (r) => `aimsg:${citizenFromReq(r).id}` }), route(async (req, res) => {
   res.status(201).json(await postMessage(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
+}))
+citizen.post('/cases/:id/subtasks/:taskId', rateLimit({ windowMs: 60_000, max: 30, key: (r) => `subtask:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  res.json(await setSubtaskStatus(citizenFromReq(req), uuidParam(req, 'id'), String(req.params.taskId), req.body ?? {}))
+}))
+citizen.post('/cases/:id/resolution', rateLimit({ windowMs: 60_000, max: 10, key: (r) => `resolution:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  res.json(await answerResolution(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
 }))
 citizen.post('/cases/:id/evidence/upload-url', rateLimit({ windowMs: 60_000, max: 20, key: (r) => `aiev:${citizenFromReq(r).id}` }), route(async (req, res) => {
   res.json(await issueThreadEvidenceUploadUrl(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))

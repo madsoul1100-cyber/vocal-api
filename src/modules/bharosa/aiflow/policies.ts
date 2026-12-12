@@ -44,7 +44,14 @@ const DEFAULTS: Record<FlowBot, BotPolicy['rules']> = {
       'Never invent contacts, laws or office names; say what to check instead.',
     ],
   },
-  tracker: {},
+  tracker: {
+    acceptance: ['Answer only from the case facts given; say plainly when something is not known yet.'],
+    never: [
+      'Never promise a fix date, a named official, or that someone will visit or call.',
+      'Never claim a step is done unless the case facts say so.',
+    ],
+    tone: 'Polite, short, plain words.',
+  },
 }
 
 /** Active rules for a bot (latest active `ai_policies` row, else the built-in defaults). */
