@@ -5,6 +5,7 @@ import { createDraftCommunication, resolveRecipients, type CommunicationRow } fr
 import { findEscalationContact } from '../directory/routing.js'
 import { realertStaleAiEscalations } from '../aiflow/alerts.js'
 import { followUpQuietAiCases } from '../aiflow/followups.js'
+import { sendFlowThresholdAlerts } from '../aiflow/monitor.js'
 import { isAiTicket, tellCitizenAuthorityTrouble } from '../aiflow/authority.js'
 
 async function threadText(threadKey: string | null): Promise<string | null> {
@@ -121,6 +122,8 @@ export async function sweepEscalations(orgId: string): Promise<Record<string, nu
     // A bad alert setting must never stop the SLA, overdue-task and no-reply checks below.
     console.error('[sweeps] AI re-alert failed:', err instanceof Error ? err.message : err)
   }
+  const thresholdAlerts = await sendFlowThresholdAlerts(orgId)
+  if (thresholdAlerts) counts.ai_threshold_alert = thresholdAlerts
   try {
     const q = await followUpQuietAiCases(orgId)
     if (q.reminded) counts.ai_reminder = q.reminded

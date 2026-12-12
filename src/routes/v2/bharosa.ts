@@ -48,6 +48,7 @@ import {
   startVerificationCall,
 } from '@/modules/bharosa/cases/verification.js'
 import { convertToHuman, getThreadForSupport, supportReply } from '@/modules/bharosa/aiflow/support.js'
+import { getFlowMonitor } from '@/modules/bharosa/aiflow/monitor.js'
 import { createEscalation, listEscalations, updateEscalationStatus } from '@/modules/bharosa/cases/escalations.js'
 import { suggestAuthorities } from '@/modules/bharosa/directory/routing.js'
 import {
@@ -531,6 +532,11 @@ router.post('/cases/:id/escalations', route(async (req, res) => {
     orgId: user.organization_id, ticketId: id, taskId: uuid(req.body?.task_id), target: 'gro', trigger: 'manual', reason, createdBy: user.id,
   })
   res.status(201).json({ id: escId })
+}))
+
+// AI-flow health for the last 24 hours: cases, bot failures, spend, support hand-overs, threshold breaches.
+router.get('/ai-flow/monitor', requireRoles(GRO_ROLES), route(async (req, res) => {
+  res.json(await getFlowMonitor(staffUser(req).organization_id))
 }))
 
 // AI-flow cases handed to customer support: read the conversation, reply, or move the case to the human flow.

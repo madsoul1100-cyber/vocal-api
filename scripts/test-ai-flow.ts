@@ -1280,3 +1280,59 @@ describe('authority email trouble (bounce / silence)', () => {
     assert.equal((await messages(id)).filter((m) => m.body.includes('has not replied')).length, 1)
   })
 })
+
+describe('AI flow monitor and threshold alerts', () => {
+  const emails: string[] = []
+  const realInfo = console.info
+  before(() => {
+    process.env.EMAIL_DELIVERY_MODE = 'console'
+    console.info = (...a: unknown[]) => { const l = a.join(' '); if (l.includes('[bharosa:email:console]')) emails.push(l); else realInfo(...a) }
+  })
+  after(() => { console.info = realInfo; delete process.env.EMAIL_DELIVERY_MODE })
+
+  it('counts new cases, hand-overs and open escalations (relative to what was there)', async () => {
+    reset()
+    const monitor = await import('../src/modules/bharosa/aiflow/monitor.js')
+    const before = await monitor.getFlowMonitor(orgId)
+    script.safety = [{ verdict: 'needs_human', category: 'emergency', reason: 'live wire', confidence: 1 }]
+    const id = await newTicket()
+    await orch.runCaseReview(orgId, id)
+    const after = await monitor.getFlowMonitor(orgId)
+    assert.equal(after.cases.created, before.cases.created + 1)
+    assert.equal(after.cases.handed_to_support, before.cases.handed_to_support + 1)
+    assert.equal(after.support.open_handovers, before.support.open_handovers + 1)
+    assert.ok(after.ai.runs >= before.ai.runs + 1, 'the safety run is counted')
+    assert.equal(after.window_hours, 24)
+  })
+
+  it('sends one email per breached threshold per day, and not when nobody is configured', async () => {
+    reset(); emails.length = 0
+    const monitor = await import('../src/modules/bharosa/aiflow/monitor.js')
+    await q(`DELETE FROM flow_alert_log WHERE organization_id = $1`, [orgId])
+    await settings.updateBharosaSettings(orgId, { flow: { aiOnly: true, supportAlertEmails: [], escalationAlertEmails: [], alerts: { minSample: 1, supportRatePct: 1, aiFailureRatePct: 100, budgetPct: 100000, bouncesPerDay: 1000, blockedDraftsPerDay: 1000 } } })
+    try {
+      script.safety = [{ verdict: 'needs_human', category: 'emergency', reason: 'live wire', confidence: 1 }]
+      const id = await newTicket()
+      await orch.runCaseReview(orgId, id)
+      emails.length = 0
+      assert.equal(await monitor.sendFlowThresholdAlerts(orgId), 0, 'nobody to email')
+      assert.equal((await q(`SELECT 1 FROM flow_alert_log WHERE organization_id = $1`, [orgId])).length, 0, "today's slot is not used up")
+      await settings.updateBharosaSettings(orgId, { flow: { supportAlertEmails: ['support1@example.com'] } })
+      emails.length = 0
+      assert.equal(await monitor.sendFlowThresholdAlerts(orgId), 1)
+      assert.match(emails[0], /AI flow alert: Share of new AI cases handed to support/)
+      assert.doesNotMatch(emails[0], /\d{10}/, 'no phone number')
+      assert.equal(await monitor.sendFlowThresholdAlerts(orgId), 0, 'once a day')
+    } finally {
+      await settings.updateBharosaSettings(orgId, { flow: { aiOnly: false, supportAlertEmails: [], alerts: { minSample: 10, supportRatePct: 40, aiFailureRatePct: 20, budgetPct: 80, bouncesPerDay: 5, blockedDraftsPerDay: 5 } } })
+      await q(`DELETE FROM flow_alert_log WHERE organization_id = $1`, [orgId])
+    }
+  })
+
+  it('stays quiet when the flag is off', async () => {
+    reset(); emails.length = 0
+    const monitor = await import('../src/modules/bharosa/aiflow/monitor.js')
+    await settings.updateBharosaSettings(orgId, { flow: { aiOnly: false } })
+    assert.equal(await monitor.sendFlowThresholdAlerts(orgId), 0)
+  })
+})

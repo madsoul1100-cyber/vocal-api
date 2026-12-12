@@ -67,6 +67,8 @@ export interface BharosaSettings {
     reAlertAfterMinutes: number
     /** Extra words that block an outgoing AI draft (add Telugu terms here). Case-insensitive, 2+ characters. */
     moderationBlockTerms: string[]
+    /** Limits for the AI flow monitor and the daily threshold alert email. Rate alerts need `minSample` cases or runs first. */
+    alerts: { supportRatePct: number; aiFailureRatePct: number; budgetPct: number; bouncesPerDay: number; blockedDraftsPerDay: number; minSample: number }
   }
 }
 
@@ -118,6 +120,7 @@ export const DEFAULT_SETTINGS: BharosaSettings = {
     escalationAlertEmails: [],
     reAlertAfterMinutes: 60,
     moderationBlockTerms: [],
+    alerts: { supportRatePct: 40, aiFailureRatePct: 20, budgetPct: 80, bouncesPerDay: 5, blockedDraftsPerDay: 5, minSample: 10 },
   },
 }
 
