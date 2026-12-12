@@ -8,6 +8,7 @@ import { budgetExceeded } from './budget.js'
 import { sendSupportAlert } from './alerts.js'
 import { runReviewerBot, runSafetyBot, type CaseContext } from './bots.js'
 import { runTrackerBot } from './tracker.js'
+import { listSubtasks } from './subtasks.js'
 import { hasPlan, renderPlanMessage, runAdvisorBot, runPlannerBot, saveSubtasks } from './planning.js'
 
 type Lang = 'te' | 'en'
@@ -127,6 +128,17 @@ async function handToSupport(a: {
   await setStage(a.ticketId, stage, sub, `AI flow: ${a.reason}`)
 }
 
+const ASK = {
+  en: 'All the steps are marked done. Is your problem resolved?',
+  te: 'అన్ని దశలు పూర్తయినట్లు గుర్తించబడ్డాయి. మీ సమస్య పరిష్కారమైందా?',
+} as const
+
+/** Ask "is your problem resolved?" and note it, so the app shows the Yes / Not yet card. */
+export async function askResolution(orgId: string, ticketId: string, lang: Lang) {
+  await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'tracker', body: ASK[lang], language: lang })
+  await recordCaseEvent({ orgId, ticketId, type: 'ai_resolution_asked', actorType: 'ai_agent', actorLabel: 'tracker', visibility: 'internal', reason: 'All subtasks finished', data: {} })
+}
+
 /** The citizen said "not resolved" a second time: a person takes over. */
 export async function handOverRoundsExhausted(orgId: string, ticketId: string, lang: Lang) {
   await handToSupport({ orgId, ticketId, lang, trigger: 'ai_rounds_exhausted', reason: 'Citizen still says the problem is not resolved after two rounds', message: SUPPORT_NOTIFIED[lang], bot: 'tracker' })
@@ -236,6 +248,13 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
       return { handed_to_support: 'tracker_needs_human' }
     }
     await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'tracker', body: tracked.data.reply, language: lang, aiRunId: tracked.runId })
+    // After a "Not yet" the steps may all still be ticked: ask again, so the next round is not stuck on an un-ticking trick.
+    const subs = await listSubtasks(ticketId)
+    const ev = await dbQuery<{ declined: string | null; asked: string | null }>(
+      `SELECT max(created_at) FILTER (WHERE event_type = 'ai_resolution_declined') AS declined,
+              max(created_at) FILTER (WHERE event_type = 'ai_resolution_asked') AS asked FROM case_events WHERE ticket_id = $1`, [ticketId])
+    const { declined, asked } = ev.rows[0] ?? {}
+    if (subs.length && subs.every((s) => s.status !== 'open') && declined && (!asked || new Date(declined) > new Date(asked))) await askResolution(orgId, ticketId, lang)
     return { decision: 'tracker_reply' }
   }
 

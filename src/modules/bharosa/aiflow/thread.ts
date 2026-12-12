@@ -11,7 +11,7 @@ import { enqueueJob } from '../jobs/queue.js'
 import { getBharosaSettings } from '../settings.js'
 import type { CitizenRow } from '../citizen/auth.js'
 import { withActionLock, supportOwnsCase } from './locks.js'
-import { closeCase, handOverRoundsExhausted, postFlowMessage } from './orchestrator.js'
+import { askResolution, closeCase, handOverRoundsExhausted, postFlowMessage } from './orchestrator.js'
 import { listSubtasks, progressOf, resolutionPending } from './subtasks.js'
 import { recordCaseEvent } from '../cases/events.js'
 
@@ -146,10 +146,6 @@ export async function completeThreadEvidence(citizen: CitizenRow, ticketId: stri
   return { id: res.rows[0].id }
 }
 
-const ASK = {
-  en: 'All the steps are marked done. Is your problem resolved?',
-  te: 'అన్ని దశలు పూర్తయినట్లు గుర్తించబడ్డాయి. మీ సమస్య పరిష్కారమైందా?',
-} as const
 const THANKS = { en: 'Glad it is resolved. Thank you for using Bharosa.', te: 'సమస్య పరిష్కారమైనందుకు సంతోషం. భరోసా ఉపయోగించినందుకు ధన్యవాదాలు.' } as const
 const STILL_OPEN = { en: 'This is still not resolved.', te: 'ఇది ఇంకా పరిష్కారం కాలేదు.' } as const
 
@@ -175,8 +171,7 @@ async function setSubtaskStatusLocked(citizen: CitizenRow, ticketId: string, tas
   const waitingOnBot = last.rows[0]?.role === 'citizen'
   if (subtasks.length && subtasks.every((s) => s.status !== 'open') && !waitingOnBot && !(await supportOwnsCase(t.id)) && !(await resolutionPending(t.id))) {
     const lang = t.language === 'en' ? 'en' : 'te'
-    await postFlowMessage({ orgId: t.organization_id, ticketId: t.id, role: 'bot', bot: 'tracker', body: ASK[lang], language: lang })
-    await recordCaseEvent({ orgId: t.organization_id, ticketId: t.id, type: 'ai_resolution_asked', actorType: 'ai_agent', actorLabel: 'tracker', visibility: 'internal', reason: 'All subtasks finished', data: {} })
+    await askResolution(t.organization_id, t.id, lang)
   }
   return { subtasks, progress: progressOf(subtasks) }
 }

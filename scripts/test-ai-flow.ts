@@ -732,6 +732,17 @@ describe('Planner and Advisor', () => {
     assert.deepEqual(runs.map((r) => r.agent).sort(), ['advisor', 'planner'])
   })
 
+  it('the plan message and the saved steps are cleaned the same way', async () => {
+    reset()
+    script.planner = [{ subtasks: [{ title: 'Call <b>9876543210</b> about the light', description: 'x', who: 'citizen' }] }]
+    const id = await newTicket()
+    await orch.runCaseReview(orgId, id)
+    const plan = (await thread.getThread(citizenRow(citizenId), id)).messages.find((m) => m.bot === 'planner')!
+    assert.ok(!/9876543210/.test(plan.body) && !/[<>]/.test(plan.body), plan.body)
+    const title = (await q<{ title: string }>(`SELECT t.title FROM tasks t JOIN task_tickets tt ON tt.task_id = t.id WHERE tt.ticket_id = $1`, [id]))[0].title
+    assert.ok(plan.body.includes(title), 'same text in the thread and the step list')
+  })
+
   it('does not plan twice when the citizen writes again', async () => {
     reset()
     const id = await newTicket()
@@ -850,6 +861,7 @@ describe('Tracker, subtasks and the resolution loop', () => {
     assert.deepEqual(r1, { closed: false, handed_to_support: false })
     assert.equal((await q(`SELECT 1 FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])).length, 1)
     assert.deepEqual(await orch.runCaseReview(orgId, id), { decision: 'tracker_reply' })
+    assert.equal((await thread.getThread(citizenRow(citizenId), id)).resolution_pending, true, 'asked again after the Tracker replied')
     await dropJobs(id)
     const ids = await taskIds(id)
     await thread.setSubtaskStatus(citizenRow(citizenId), id, ids[0], { status: 'open' })

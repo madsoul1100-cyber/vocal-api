@@ -118,10 +118,11 @@ const UNSURE = { en: '(please double-check this one)', te: '(దయచేసి 
 
 /** The thread message that shows the plan to the citizen, built in code from validated bot output. */
 export function renderPlanMessage(lang: 'te' | 'en', plan: PlannerResult, advice: AdvisorResult | null): string {
+  // Same cleaning as saveSubtasks, so the thread and the step list always agree.
   const lines = plan.subtasks.map((s, i) => {
     const a = advice?.advice.find((x) => x.index === i)
-    const steps = (a?.steps ?? []).map((x) => `   - ${x}`).join('\n')
-    return `${i + 1}. ${s.title}${a?.uncertain ? ` ${UNSURE[lang]}` : ''}${steps ? `\n${steps}` : ''}`
+    const steps = (a?.steps ?? []).map((x) => `   - ${clean(x, 240)}`).join('\n')
+    return `${i + 1}. ${clean(s.title, 300)}${a?.uncertain ? ` ${UNSURE[lang]}` : ''}${steps ? `\n${steps}` : ''}`
   })
   return [PLAN_INTRO[lang], ...lines].join('\n')
 }
