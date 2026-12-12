@@ -321,11 +321,6 @@ export async function approveCommunication(args: {
   } else if (!args.approverUserId) {
     throw new HttpError(403, 'Staff approval required')
   }
-  const mod = await moderationOf(comm)
-  if (mod.blocked) {
-    await addCommEvent(comm.id, 'moderation_blocked', { userId: args.approverUserId, citizenId: args.approverCitizenId, data: { reasons: mod.reasons, at: 'approve' } })
-    throw new HttpError(422, 'This draft cannot be sent as written. Edit it or ask for a new draft.', 'DRAFT_BLOCKED')
-  }
   if (comm.created_by_user_id && comm.created_by_user_id === args.approverUserId && comm.purpose === 'public_post') {
     throw new HttpError(403, 'Public posts need approval from a different person')
   }
@@ -338,6 +333,12 @@ export async function approveCommunication(args: {
     subject = comm.translations_json[args.language].subject ?? subject
     body = comm.translations_json[args.language].body
   }
+  // Check the version that will be sent (an approver may have picked another language).
+  const mod = await moderationOf({ ...comm, subject, body })
+  if (mod.blocked) {
+    await addCommEvent(comm.id, 'moderation_blocked', { userId: args.approverUserId, citizenId: args.approverCitizenId, data: { reasons: mod.reasons, at: 'approve', language } })
+    throw new HttpError(422, 'This draft cannot be sent as written. Edit it or ask for a new draft.', 'DRAFT_BLOCKED')
+  }
 
   const res = await dbQuery<CommunicationRow>(
     `UPDATE communications SET status = 'approved', approved_by_user_id = $3, approved_by_citizen_id = $4, approved_at = now(),
@@ -346,6 +347,13 @@ export async function approveCommunication(args: {
     [comm.id, args.orgId, args.approverUserId ?? null, args.approverCitizenId ?? null, language, subject, body],
   )
   const approved = res.rows[0]
+  if (approved.delivery_mode === 'self' && approved.channel === 'email' && approved.ticket_id) {
+    // Platform mail gets this footer on send; self-sent mail needs the same case reference so the authority can match it.
+    const [settings, ticket] = await Promise.all([getBharosaSettings(args.orgId), dbQuery<{ ticket_number: string | null }>(`SELECT ticket_number FROM tickets WHERE id = $1`, [approved.ticket_id])])
+    const footer = footerFor(approved.language, settings.email.footer, ticket.rows[0]?.ticket_number ?? null)
+    await dbQuery(`UPDATE communications SET summary_json = COALESCE(summary_json, '{}'::jsonb) || $2::jsonb WHERE id = $1`, [approved.id, JSON.stringify({ handoff_footer: footer })])
+    approved.summary_json = { ...(approved.summary_json as Record<string, unknown> | null), handoff_footer: footer } as typeof approved.summary_json
+  }
   await addCommEvent(comm.id, 'approved', { userId: args.approverUserId, citizenId: args.approverCitizenId, data: { language } })
   if (comm.ai_run_id) {
     await dbQuery(`UPDATE ai_runs SET review_decision = COALESCE(review_decision, 'accepted'), reviewed_at = now(), reviewed_by = COALESCE(reviewed_by, $2) WHERE id = $1`, [
@@ -769,8 +777,9 @@ function selfHandoff(c: CommunicationRow) {
   const to = c.recipients_json.filter((r) => r.kind === 'to' && r.email).map((r) => r.email!)
   const cc = c.recipients_json.filter((r) => r.kind === 'cc' && r.email).map((r) => r.email!)
   const subject = c.subject ?? ''
-  const q = [`subject=${encodeURIComponent(subject)}`, cc.length ? `cc=${encodeURIComponent(cc.join(','))}` : '', `body=${encodeURIComponent(body)}`].filter(Boolean).join('&')
+  const full = `${body}${(c.summary_json as { handoff_footer?: string } | null)?.handoff_footer ?? ''}`
+  const q = [`subject=${encodeURIComponent(subject)}`, cc.length ? `cc=${encodeURIComponent(cc.join(','))}` : '', `body=${encodeURIComponent(full)}`].filter(Boolean).join('&')
   const mailto = `mailto:${to.map(encodeURIComponent).join(',')}?${q}`
   // Mail apps cut very long links: past ~1800 characters the app should offer "copy" instead.
-  return { kind: 'email', to, cc, subject, body, mailto_url: mailto.length <= 1800 ? mailto : null }
+  return { kind: 'email', to, cc, subject, body: full, mailto_url: mailto.length <= 1800 ? mailto : null }
 }

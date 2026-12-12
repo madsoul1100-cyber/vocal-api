@@ -16,6 +16,10 @@ export interface DraftText {
   body?: string | null
 }
 
+// Starter Telugu terms (substring match: Telugu is agglutinative, so \b does not apply). Conservative on purpose;
+// a native speaker should review this list, and the org can add more in `flow.moderationBlockTerms`.
+const TELUGU_ABUSE = ['నా కొడకా', 'నా కొడుకా', 'లంజ', 'ఎదవ', 'సచ్చినోడా']
+const TELUGU_THREAT = ['చంపేస్తా', 'చంపుతా', 'నరికేస్తా', 'తగలబెడతా']
 const ABUSE = /\b(fuck\w*|shit\w*|bastards?|bitch\w*|assholes?|cunts?|dickheads?|scumbags?|motherfuck\w*)\b/i
 // First-person or direct threats. Reporting a threat someone else made ("he said he would kill me") is not matched.
 const THREAT = [
@@ -44,8 +48,8 @@ export function moderateDraft(texts: DraftText[], opts: { recipientEmails?: stri
     // Telugu digits count as digits: normalise before looking for ID numbers.
     const text = [t.subject, t.body].filter(Boolean).join('\n').replace(/[\u0C66-\u0C6F]/g, (d) => String(d.charCodeAt(0) - 0x0c66))
     if (!text) continue
-    if (ABUSE.test(text)) reasons.add('abuse')
-    if (THREAT.some((r) => r.test(text))) reasons.add('threat')
+    if (ABUSE.test(text) || TELUGU_ABUSE.some((x) => text.includes(x))) reasons.add('abuse')
+    if (THREAT.some((r) => r.test(text)) || TELUGU_THREAT.some((x) => text.includes(x))) reasons.add('threat')
     if (PROMPT_LEAK.test(text)) reasons.add('prompt_leak')
     if (AADHAAR_GROUPED.test(text) || (AADHAAR_PLAIN.test(text) && AADHAAR_WORD.test(text)) || PAN.test(text)) reasons.add('personal_id')
     const lower = text.toLowerCase()
@@ -56,7 +60,10 @@ export function moderateDraft(texts: DraftText[], opts: { recipientEmails?: stri
   return { blocked: reasons.size > 0, reasons: [...reasons], warnings: [...warnings] }
 }
 
-/** All language versions of a stored communication, so a bad Telugu version cannot slip past a clean English one. */
-export function communicationTexts(c: { subject: string | null; body: string | null; translations_json: Record<string, { subject?: string | null; body: string }> | null }): DraftText[] {
-  return [{ subject: c.subject, body: c.body }, ...Object.values(c.translations_json ?? {}).map((v) => ({ subject: v.subject, body: v.body }))]
+/**
+ * The text that will actually be shown and sent: the communication's own subject and body. Other language versions
+ * are not checked here. They are never sent unless an approver picks that language, and approval then checks it.
+ */
+export function communicationTexts(c: { subject: string | null; body: string | null }): DraftText[] {
+  return [{ subject: c.subject, body: c.body }]
 }

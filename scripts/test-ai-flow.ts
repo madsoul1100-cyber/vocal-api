@@ -1195,6 +1195,21 @@ describe('review fixes: edits, ownership and double taps', () => {
     await cleanup()
   })
 
+  it('self-sent mail carries the case reference, and an unsent translation does not block approval', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    const c = await insert(id, { mode: 'self' })
+    await q(`UPDATE communications SET translations_json = '{"te":{"subject":"x","body":"you bastards"}}'::jsonb WHERE id = $1`, [c])
+    const approved = await comms.approveCommunication({ orgId, id: c, approverCitizenId: citizenId })
+    assert.equal(approved.status, 'approved')
+    const ref = (await q<{ ticket_number: string }>(`SELECT ticket_number FROM tickets WHERE id = $1`, [id]))[0].ticket_number
+    const view = comms.citizenView(approved) as { handoff: { body: string; mailto_url: string } | null }
+    assert.ok(view.handoff?.body.includes(`Ref: ${ref}`), 'footer with the ticket reference')
+    assert.ok(decodeURIComponent(view.handoff?.mailto_url ?? '').includes(`Ref: ${ref}`))
+    await cleanup()
+  })
+
   it('a citizen cannot mark a staff-made post as sent, and a double tap counts once', async () => {
     reset()
     const comms = await import('../src/modules/bharosa/comms/communications.js')

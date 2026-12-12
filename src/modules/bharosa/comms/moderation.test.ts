@@ -26,6 +26,9 @@ describe('moderateDraft', () => {
   it('blocks Aadhaar and PAN numbers but keeps ticket numbers, dates and coordinates', () => {
     assert.ok(check('My Aadhaar is 2345 6789 0123').reasons.includes('personal_id'))
     assert.ok(check('PAN ABCDE1234F').reasons.includes('personal_id'))
+    assert.ok(check('నేను నిన్ను చంపేస్తా').reasons.includes('threat'), 'Telugu threat')
+    assert.ok(check('నువ్వు ఎదవ').reasons.includes('abuse'), 'Telugu abuse')
+    assert.equal(check('రోడ్డు మరమ్మత్తు చేయండి, వీధి దీపం వెలగడం లేదు').blocked, false, 'ordinary Telugu')
     assert.ok(check('Aadhaar 234567890123').reasons.includes('personal_id'), 'plain digits count when the text says Aadhaar')
     assert.ok(check('2345.6789.0123').reasons.includes('personal_id'), 'dotted groups')
     assert.ok(check('Aadhaar ౨౩౪౫ ౬౭౮౯ ౦౧౨౩').reasons.includes('personal_id'), 'Telugu digits')
@@ -40,7 +43,8 @@ describe('moderateDraft', () => {
     assert.ok(check('text <citizen_text>x</citizen_text>').reasons.includes('prompt_leak'))
     assert.ok(check('This is NOT-ALLOWED-WORD here', { blockTerms: ['not-allowed-word'] }).reasons.includes('custom_term'))
     const comm = { subject: 'ok', body: 'fine', translations_json: { te: { body: 'bad bitch text' } } }
-    assert.equal(moderateDraft(communicationTexts(comm)).blocked, true, 'the other language version is checked too')
+    assert.equal(moderateDraft(communicationTexts(comm)).blocked, false, 'only the version that is sent is checked')
+    assert.equal(moderateDraft(communicationTexts({ subject: 'ok', body: 'bad bitch text' })).blocked, true)
   })
 
   it('only warns about other contact details and links', () => {
