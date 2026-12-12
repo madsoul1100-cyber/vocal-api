@@ -25,6 +25,7 @@
 
 import { PutObjectCommand, S3Client, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+import { buildAwsClientConfig, toPublicPresignedUrl } from '@/lib/awsClientConfig.js'
 import { createSupabaseServiceClient } from '@/lib/supabase.js'
 import { isPostgresMode } from '@/lib/db.js'
 import { resolveExistingLocalObjectPath } from '@/lib/postgresCompat/storage.js'
@@ -76,16 +77,7 @@ function isS3Configured(): boolean {
 }
 
 function s3Client(): S3Client {
-  return new S3Client({
-    region: process.env.AWS_REGION,
-    credentials:
-      process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY
-        ? {
-            accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-            secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-          }
-        : undefined,
-  })
+  return new S3Client(buildAwsClientConfig(process.env.AWS_REGION))
 }
 
 /** DB value: `s3:<key>` when using AWS, else plain object key for Supabase/local. */
@@ -279,15 +271,17 @@ export async function createTicketAttachmentUploadUrl(args: {
 
   if (isS3Configured()) {
     try {
-      const upload_url = await getSignedUrl(
-        s3Client(),
-        new PutObjectCommand({
-          Bucket: process.env.AWS_S3_BUCKET!,
-          Key: objectKey,
-          ContentType: mime,
-          ContentLength: args.file_size_bytes,
-        }),
-        { expiresIn: TICKET_UPLOAD_URL_TTL_SECONDS },
+      const upload_url = toPublicPresignedUrl(
+        await getSignedUrl(
+          s3Client(),
+          new PutObjectCommand({
+            Bucket: process.env.AWS_S3_BUCKET!,
+            Key: objectKey,
+            ContentType: mime,
+            ContentLength: args.file_size_bytes,
+          }),
+          { expiresIn: TICKET_UPLOAD_URL_TTL_SECONDS },
+        ),
       )
       return {
         upload_url,

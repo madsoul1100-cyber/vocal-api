@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { GetObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { buildAwsClientConfig } from '@/lib/awsClientConfig.js'
 
 // ---------------------------------------------------------------------------
 // AWS SNS signature verification
@@ -135,7 +136,9 @@ export async function parseSesInbound(payload: Record<string, unknown>): Promise
   if (typeof payload.content === 'string') {
     raw = receipt?.action?.encoding === 'BASE64' ? Buffer.from(payload.content, 'base64').toString('utf8') : payload.content
   } else if (receipt?.action?.type === 'S3' && receipt.action.bucketName && receipt.action.objectKey) {
-    const s3 = new S3Client({ region: process.env.AWS_SES_REGION?.trim() || process.env.AWS_REGION?.trim() })
+    const s3 = new S3Client(
+      buildAwsClientConfig(process.env.AWS_SES_REGION?.trim() || process.env.AWS_REGION?.trim()),
+    )
     const obj = await s3.send(new GetObjectCommand({ Bucket: receipt.action.bucketName, Key: receipt.action.objectKey }))
     raw = obj.Body ? await obj.Body.transformToString('utf8') : null
   }

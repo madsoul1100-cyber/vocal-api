@@ -8,17 +8,23 @@ Only **`dev`** and **`main`** are long-lived; **`main` is production**. Create f
 
 ## Local development
 
+### Local stack (default for dev)
+
+Local dev uses Docker Postgres and the Floci AWS emulator (S3, SES). RDS is staging/prod only. Full details in [DATABASE.md](DATABASE.md#local-stack-default-for-dev).
+
 ```bash
 cd vocal-api
-cp .env.example .env.local
-# Fill DATABASE_URL (PostgreSQL/RDS), JWT_SECRET, ORG_ID
-# See DATABASE.md for RDS setup and migrations
-
 npm install
+npm run dev:stack:up                       # start postgres (5434) + floci (4566)
+cp env.local-stack.example .env.local      # merge if .env.local exists; keep JWT_SECRET and ORG_ID
+npm run dev:bootstrap                      # schema, seeds, S3 bucket, SES check
+npm run db:check
 npm run dev
 ```
 
-API runs at **http://localhost:3001**
+Stop the stack with `npm run dev:stack:down`.
+
+API runs at **http://localhost:3003** (local stack `PORT=3003`; see [DATABASE.md](DATABASE.md#local-stack-default-for-dev))
 
 | Version | Base path | Source |
 |---------|-----------|--------|
@@ -248,7 +254,7 @@ CORS_ORIGINS=http://localhost:8080,http://localhost:54321
 
 ## Telegram webhook (local)
 
-Use a tunnel (cloudflared / ngrok) pointing to port 3001:
+Use a tunnel (cloudflared / ngrok) pointing to port 3003 (local stack API):
 
 ```
 https://<tunnel>/webhooks/telegram
@@ -257,4 +263,4 @@ https://<tunnel>/webhooks/telegram-worker
 
 ## Pair with vocal-web
 
-Start **vocal-api** on `:3001` and **vocal-web** on `:5173`. See `../LOCAL_DEV.md`.
+Start **vocal-api** on `:3003` and **vocal-web** on `:5173`. See `../LOCAL_DEV.md`.

@@ -13,6 +13,7 @@ import {
 } from '@/constants/staffProfileDefaults.js'
 import { PutObjectCommand, S3Client, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
+import { buildAwsClientConfig, toPublicPresignedUrl } from '@/lib/awsClientConfig.js'
 import { localStoragePath, resolveExistingLocalObjectPath } from '@/lib/postgresCompat/storage.js'
 import { createSupabaseServiceClient } from '@/lib/supabase.js'
 import { isPostgresMode } from '@/lib/db.js'
@@ -79,16 +80,7 @@ function isS3Configured(): boolean {
 }
 
 function s3Client(): S3Client {
-  return new S3Client({
-    region: process.env.AWS_REGION,
-    credentials:
-      process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY
-        ? {
-            accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-            secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-          }
-        : undefined,
-  })
+  return new S3Client(buildAwsClientConfig(process.env.AWS_REGION))
 }
 
 export function staffStoragePathPrefix(orgId: string, kind: StaffUploadKind): string {
@@ -264,10 +256,12 @@ export async function signedUrlForStaffStorage(
   if (backend === 's3') {
     if (!isS3Configured()) return null
     try {
-      return await getSignedUrl(
-        s3Client(),
-        new GetObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
-        { expiresIn: SIGNED_URL_TTL_SECONDS },
+      return toPublicPresignedUrl(
+        await getSignedUrl(
+          s3Client(),
+          new GetObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
+          { expiresIn: SIGNED_URL_TTL_SECONDS },
+        ),
       )
     } catch {
       return null
@@ -441,15 +435,17 @@ export async function createStaffPresignedUploadUrl(args: {
 
   if (isS3Configured()) {
     try {
-      const upload_url = await getSignedUrl(
-        s3Client(),
-        new PutObjectCommand({
-          Bucket: process.env.AWS_S3_BUCKET!,
-          Key: objectKey,
-          ContentType: contentType,
-          ContentLength: size,
-        }),
-        { expiresIn: STAFF_UPLOAD_URL_TTL_SECONDS },
+      const upload_url = toPublicPresignedUrl(
+        await getSignedUrl(
+          s3Client(),
+          new PutObjectCommand({
+            Bucket: process.env.AWS_S3_BUCKET!,
+            Key: objectKey,
+            ContentType: contentType,
+            ContentLength: size,
+          }),
+          { expiresIn: STAFF_UPLOAD_URL_TTL_SECONDS },
+        ),
       )
       return {
         upload_url,

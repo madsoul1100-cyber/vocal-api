@@ -2,9 +2,32 @@
 
 vocal-api uses **direct PostgreSQL** when `DATABASE_URL` is set. Supabase REST keys are optional legacy fallback.
 
-## 1. Environment
+## Local stack (default for dev)
 
-In `vocal-api/.env.local`:
+Local development uses Docker Postgres 16 and the Floci AWS emulator (S3 and SES) instead of RDS. RDS is for **staging/prod only**; do not point local dev at it.
+
+Defined in `docker-compose.dev.yml`: Postgres on host port `localhost:5434` (db `vocal_dev`, dev-only `postgres`/`postgres`) and Floci on `localhost:4566`.
+
+Local dev seed logins (staff and citizens): [docs/LOCAL_DEV_USERS.md](docs/LOCAL_DEV_USERS.md).
+
+```bash
+cd vocal-api
+npm run dev:stack:up                       # 1. start postgres + floci
+cp env.local-stack.example .env.local      # 2. copy template (merge if .env.local exists; keep JWT_SECRET and ORG_ID)
+npm run dev:bootstrap                      # 3. schema, seeds, S3 bucket + CORS, SES sender check
+npm run db:check                           # 4. confirm DB connection
+npm run dev                                # 5. API on http://localhost:3003
+```
+
+- Ports: Postgres is host `5434` and the API is `PORT=3003`, so the stack runs alongside Jai Telangana (3001) and Dugout (3002). Copy `PORT` and `DATABASE_URL` from `env.local-stack.example` into `.env.local`, replacing any existing `PORT` / `DATABASE_URL` lines or commenting them out.
+- `dev:bootstrap` refuses to run unless `DATABASE_URL` points at `localhost`, so it cannot reach RDS.
+- Stop the stack with `npm run dev:stack:down`.
+- Android emulator attachments: set `AWS_PUBLIC_ENDPOINT_URL=http://10.0.2.2:4566` in `.env.local` so presigned URLs are reachable from the emulator.
+- Run unit tests with `npm run test:unit`.
+
+## 1. Environment (RDS, staging/prod)
+
+In `vocal-api/.env.local` for RDS:
 
 ```bash
 DATABASE_URL=postgresql://postgres:YOUR_PASSWORD@database-1.crk26mqsmlsa.eu-north-1.rds.amazonaws.com:5432/postgres
