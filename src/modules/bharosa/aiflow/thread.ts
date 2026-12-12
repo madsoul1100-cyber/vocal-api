@@ -3,6 +3,7 @@ import {
   createTicketAttachmentUploadUrl,
   isValidTicketAttachmentStoragePath,
   headTicketAttachmentObject,
+  stripStoredImageMetadata,
 } from '@/services/attachmentService.js'
 import { HttpError, num, str, uuid } from '../common.js'
 import { enqueueJob } from '../jobs/queue.js'
@@ -113,13 +114,19 @@ export async function completeThreadEvidence(citizen: CitizenRow, ticketId: stri
   const mime = resolveStoredMime(str(body.mime_type, 100), head.contentType)
   if (!mime) throw new HttpError(400, 'File type does not match the uploaded file', 'MIME_MISMATCH')
   const name = str(body.file_name, 200) ?? 'evidence'
+  let size = head.sizeBytes
+  try {
+    size = (await stripStoredImageMetadata(storagePath, mime)) ?? size
+  } catch {
+    throw new HttpError(400, 'This image file is damaged or not a valid JPEG', 'INVALID_IMAGE')
+  }
   const res = await dbQuery<{ id: string }>(
     `INSERT INTO ticket_attachments (ticket_id, file_name, storage_path, mime_type, file_size_bytes, attachment_type, visibility, sha256, provenance)
      VALUES ($1,$2,$3,$4,$5,
        CASE WHEN $4 LIKE 'image/%' THEN 'image' WHEN $4 LIKE 'video/%' THEN 'video' WHEN $4 LIKE 'audio/%' THEN 'audio'
             WHEN $4 = 'application/pdf' THEN 'document' ELSE 'other' END,
        'citizen', $6, 'citizen_web_upload') RETURNING id`,
-    [t.id, name, storagePath, mime, head.sizeBytes ?? num(body.file_size_bytes), str(body.sha256, 64)],
+    [t.id, name, storagePath, mime, size ?? num(body.file_size_bytes), str(body.sha256, 64)],
   )
   const id = await postFlowMessage({
     orgId: t.organization_id, ticketId: t.id, role: 'citizen', body: name, language: t.language,

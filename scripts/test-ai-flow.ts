@@ -513,7 +513,11 @@ describe('reopen and the evidence success path', () => {
   it('evidence success path against local S3: upload, verify type from S3, attach, notify the bots', async () => {
     reset()
     const id = await newTicket()
-    const bytes = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBD', 'base64')
+    // A JPEG with a GPS marker inside its EXIF; it must be gone from what we store.
+    const exif = Buffer.concat([Buffer.from('Exif\0\0II*\0', 'latin1'), Buffer.from('GPSMARK-17.3850N-78.4867E')])
+    const exifSeg = Buffer.concat([Buffer.from([0xff, 0xe1, 0, 0]), exif]); exifSeg.writeUInt16BE(exif.length + 2, 2)
+    const scan = Buffer.concat([Buffer.from([0xff, 0xda, 0, 2]), Buffer.from('SCANDATA'), Buffer.from([0xff, 0xd9])])
+    const bytes = Buffer.concat([Buffer.from([0xff, 0xd8]), exifSeg, scan])
     const up = (await thread.issueThreadEvidenceUploadUrl(citizenRow(citizenId), id, { file_name: 'drain.jpg', mime_type: 'image/jpeg', file_size_bytes: bytes.length })) as { upload_url: string; storage_path: string; headers: Record<string, string> }
     assert.match(up.upload_url, /^http:\/\/(localhost|127\.0\.0\.1):4566\//, 'upload must go to local Floci only')
     const put = await fetch(up.upload_url, { method: 'PUT', headers: up.headers, body: bytes })
@@ -525,7 +529,10 @@ describe('reopen and the evidence success path', () => {
     const done = await thread.completeThreadEvidence(citizenRow(citizenId), id, { storage_path: up.storage_path, file_name: 'drain.jpg', mime_type: 'image/jpeg' })
     assert.ok(done.id)
     const att = (await q<{ mime_type: string; attachment_type: string; file_size_bytes: string; visibility: string }>(`SELECT mime_type, attachment_type, file_size_bytes, visibility FROM ticket_attachments WHERE ticket_id = $1`, [id]))[0]
-    assert.deepEqual({ ...att, file_size_bytes: Number(att.file_size_bytes) }, { mime_type: 'image/jpeg', attachment_type: 'image', file_size_bytes: bytes.length, visibility: 'citizen' })
+    const stored = await (await import('../src/services/attachmentService.js')).readTicketAttachmentObject(up.storage_path)
+    assert.ok(stored && !stored.data.includes('GPSMARK'), 'GPS must be stripped from the stored file')
+    assert.ok(stored.data.includes('SCANDATA'), 'image data must survive')
+    assert.deepEqual({ ...att, file_size_bytes: Number(att.file_size_bytes) }, { mime_type: 'image/jpeg', attachment_type: 'image', file_size_bytes: stored.data.length, visibility: 'citizen' })
     const t = await thread.getThread(citizenRow(citizenId), id)
     assert.equal(t.messages.at(-1)?.role, 'citizen')
     assert.equal((await q(`SELECT 1 FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])).length, 1)

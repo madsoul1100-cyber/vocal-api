@@ -5,6 +5,7 @@ import {
   createTicketAttachmentUploadUrl,
   isValidTicketAttachmentStoragePath,
   verifyTicketAttachmentObject,
+  stripStoredImageMetadata,
 } from '@/services/attachmentService.js'
 import { resolveIssueCategoryId } from '@/services/ticketIntakeAi.js'
 import { tenantApp } from '@/config/tenant.config.js'
@@ -219,6 +220,12 @@ export async function completeEvidenceUpload(citizen: CitizenRow, id: string, bo
     throw new HttpError(400, 'Invalid storage_path')
   }
   if (!(await verifyTicketAttachmentObject(storage_path))) throw new HttpError(400, 'Upload not found in storage')
+  let storedSize: number | null = null
+  try {
+    storedSize = await stripStoredImageMetadata(storage_path, str(body.mime_type, 100))
+  } catch {
+    throw new HttpError(400, 'This image file is damaged or not a valid JPEG', 'INVALID_IMAGE')
+  }
   const res = await dbQuery(
     `INSERT INTO submission_evidence (submission_id, file_name, storage_path, mime_type, file_size_bytes, sha256, captured_at, latitude, longitude)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, file_name, mime_type, file_size_bytes, created_at`,
@@ -227,7 +234,7 @@ export async function completeEvidenceUpload(citizen: CitizenRow, id: string, bo
       str(body.file_name, 200) ?? 'evidence',
       storage_path,
       str(body.mime_type, 100),
-      num(body.file_size_bytes),
+      storedSize ?? num(body.file_size_bytes),
       str(body.sha256, 64),
       str(body.captured_at, 40),
       num(body.latitude),

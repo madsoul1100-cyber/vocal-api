@@ -23,6 +23,7 @@
  * exists, and let the backfill script try again later).
  */
 
+import { stripJpegMetadata } from '@/lib/jpegMetadata.js'
 import { PutObjectCommand, S3Client, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { buildAwsClientConfig, toPublicPresignedUrl } from '@/lib/awsClientConfig.js'
@@ -240,6 +241,24 @@ export async function verifyTicketAttachmentObject(storagePath: string): Promise
   } catch {
     return false
   }
+}
+
+/**
+ * Citizen photos carry GPS and device data. Re-write the stored JPEG without metadata (orientation kept).
+ * Returns the stored size, or null when the file is not a JPEG (left as is). Throws on a malformed JPEG.
+ */
+export async function stripStoredImageMetadata(storagePath: string, mime: string | null): Promise<number | null> {
+  if ((mime ?? '').split(';')[0].trim().toLowerCase() !== 'image/jpeg') return null
+  const obj = await readTicketAttachmentObject(storagePath)
+  if (!obj) throw new Error('Upload not found in storage')
+  const clean = stripJpegMetadata(obj.data)
+  if (!clean.equals(obj.data)) {
+    const { key } = parseTicketAttachmentStorageRef(storagePath)
+    await s3Client().send(
+      new PutObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key, Body: clean, ContentType: 'image/jpeg', ContentLength: clean.length }),
+    )
+  }
+  return clean.length
 }
 
 /** What S3 actually stored (type and size are set by the upload, not by what the client says now). */
