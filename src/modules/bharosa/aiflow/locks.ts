@@ -21,10 +21,17 @@ export async function withActionLock<T>(ticketId: string, fn: () => Promise<T>):
   }
 }
 
-/** True when a person owns the case (an open AI hand-over, or any other open escalation). */
+/**
+ * SQL for "this escalation is a real hand-over": the AI stops answering while one is open. A bounced or ignored
+ * authority email also raises an `aiflow:` escalation (so support is alerted) but the citizen still talks to the bots.
+ */
+export const HANDOVER_SQL = `dedupe_key LIKE 'aiflow:%' AND dedupe_key NOT LIKE 'aiflow:bounce:%' AND dedupe_key NOT LIKE 'aiflow:no_reply%'`
+
+/** True when a person owns the case (an open AI hand-over, or any other open escalation except authority-mail trouble). */
 export async function supportOwnsCase(ticketId: string): Promise<boolean> {
   const r = await dbQuery(
-    `SELECT 1 FROM escalations WHERE ticket_id = $1 AND status IN ('open','acknowledged') LIMIT 1`, [ticketId])
+    `SELECT 1 FROM escalations WHERE ticket_id = $1 AND status IN ('open','acknowledged')
+       AND (dedupe_key IS NULL OR dedupe_key NOT LIKE 'aiflow:bounce:%') AND (dedupe_key IS NULL OR dedupe_key NOT LIKE 'aiflow:no_reply%') LIMIT 1`, [ticketId])
   return (r.rowCount ?? 0) > 0
 }
 

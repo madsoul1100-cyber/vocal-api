@@ -1452,3 +1452,66 @@ describe('bot rules admin (ai_policies)', () => {
     }
   })
 })
+
+describe('review fixes round 3: bounce vs hand-over, support rate, late webhooks', () => {
+  const messagesOf = (ticketId: string) => q<{ body: string }>(`SELECT body FROM case_ai_messages WHERE ticket_id = $1`, [ticketId])
+  const taskIds = async (ticketId: string) => (await q<{ id: string }>(`SELECT t.id FROM tasks t JOIN task_tickets tt ON tt.task_id = t.id WHERE tt.ticket_id = $1 AND t.created_by_agent = 'planner' ORDER BY t.sort_order`, [ticketId])).map((r) => r.id)
+  const planned = async () => { const id = await newTicket(); await orch.runCaseReview(orgId, id); return id }
+  const finishAll = async (id: string) => { for (const t of await taskIds(id)) await thread.setSubtaskStatus(citizenRow(citizenId), id, t, { status: 'done' }) }
+  const sent = async (ticketId: string) => {
+    const mid = `msg-${Math.random().toString(36).slice(2)}`
+    const id = (await q<{ id: string }>(
+      `INSERT INTO communications (organization_id, ticket_id, channel, direction, purpose, status, approval_by, language, subject, body, recipients_json, delivery_mode, created_by_citizen_id, provider_message_id, sent_at, thread_key)
+       VALUES ($1,$2,'email','outbound','authority_complaint','sent','citizen','en','Light','Please repair','[{"name":"Officer","office":"Electricity Dept","email":"office@example.gov","kind":"to"}]'::jsonb,'platform',$3,$4,now(),$4) RETURNING id`,
+      [orgId, ticketId, citizenId, mid]))[0].id
+    return { id, mid }
+  }
+
+  it('a bounced authority email does not silence the bots, and a late retry does not reopen it', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    await orch.runCaseReview(orgId, id) // plan exists
+    const c = await sent(id)
+    await comms.recordProviderEvent({ provider: 'ses', providerMessageId: c.mid, eventType: 'bounced', bouncedRecipients: ['office@example.gov'], providerEventId: 'r1' })
+    assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND dedupe_key LIKE 'aiflow:bounce:%' AND status = 'open'`, [id])).length, 1)
+    await thread.postMessage(citizenRow(citizenId), id, { text: 'Any news?' })
+    const out = await orch.runCaseReview(orgId, id)
+    assert.ok(!out.skipped && out.decision === 'tracker_reply', 'the Tracker still answers')
+    // support resolves it; the provider retries the bounce later: nothing new
+    await q(`UPDATE escalations SET status = 'resolved' WHERE ticket_id = $1`, [id])
+    const before = (await messagesOf(id)).length
+    await comms.recordProviderEvent({ provider: 'ses', providerMessageId: c.mid, eventType: 'bounced', bouncedRecipients: ['office@example.gov'], providerEventId: 'r2' })
+    assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND status = 'open'`, [id])).length, 0)
+    assert.equal((await messagesOf(id)).length, before, 'the citizen is not told again')
+  })
+
+  it('the support rate only counts new cases that really went to support (not bounces)', async () => {
+    reset()
+    const monitor = await import('../src/modules/bharosa/aiflow/monitor.js')
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const baseline = await monitor.getFlowMonitor(orgId)
+    const id = await newTicket()
+    const c = await sent(id)
+    await comms.recordProviderEvent({ provider: 'ses', providerMessageId: c.mid, eventType: 'bounced', bouncedRecipients: ['office@example.gov'], providerEventId: 'r3' })
+    const after = await monitor.getFlowMonitor(orgId)
+    assert.equal(after.cases.created, baseline.cases.created + 1)
+    assert.equal(after.cases.handed_to_support, baseline.cases.handed_to_support, 'a bounce is not a hand-over')
+    assert.equal(after.delivery.bounced, baseline.delivery.bounced + 1)
+  })
+
+  it('no re-plan while the "is it resolved?" question is still waiting for the citizen', async () => {
+    reset()
+    const id = await planned()
+    await finishAll(id)
+    await thread.answerResolution(citizenRow(citizenId), id, { resolved: false })
+    script.planner = ['http_error', 'http_error']
+    await orch.runCaseReview(orgId, id) // plan fails: asks again
+    assert.equal((await thread.getThread(citizenRow(citizenId), id)).resolution_pending, true)
+    await thread.postMessage(citizenRow(citizenId), id, { text: 'Hello?' })
+    const before = (await q(`SELECT 1 FROM tasks t JOIN task_tickets tt ON tt.task_id = t.id WHERE tt.ticket_id = $1`, [id])).length
+    const out = await orch.runCaseReview(orgId, id)
+    assert.notEqual(out.replanned, true)
+    assert.equal((await q(`SELECT 1 FROM tasks t JOIN task_tickets tt ON tt.task_id = t.id WHERE tt.ticket_id = $1`, [id])).length, before)
+  })
+})

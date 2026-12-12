@@ -18,6 +18,7 @@ import {
 import { createEscalation } from '../cases/escalations.js'
 import { postMessage } from '../aiflow/thread.js'
 import { listSubtasks, progressOf } from '../aiflow/subtasks.js'
+import { HANDOVER_SQL } from '../aiflow/locks.js'
 import { postFlowMessage } from '../aiflow/orchestrator.js'
 import { enqueueJob } from '../jobs/queue.js'
 import { suggestAuthorities } from '../directory/routing.js'
@@ -361,7 +362,7 @@ export async function reopenCase(citizen: CitizenRow, ticketId: string, body: Re
   // AI-flow cases get two more rounds with the bots before a person is involved.
   const flow = (await dbQuery<{ flow: string }>(`SELECT flow FROM tickets WHERE id = $1`, [t.id])).rows[0]?.flow
   // Not while a support hand-over is still open: the bots skip cases that are with support, so nobody would see it.
-  const withSupport = flow === 'ai' && (await dbQuery(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND dedupe_key LIKE 'aiflow:%' AND status IN ('open','acknowledged') LIMIT 1`, [t.id])).rowCount
+  const withSupport = flow === 'ai' && (await dbQuery(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND ${HANDOVER_SQL} AND status IN ('open','acknowledged') LIMIT 1`, [t.id])).rowCount
   const aiRetry = flow === 'ai' && t.reopened_count < 2 && !withSupport
   await dbQuery(
     `UPDATE tickets SET reopened_count = reopened_count + 1, needs_triage = $2, closed_at = NULL, outcome = NULL WHERE id = $1`,
@@ -409,7 +410,7 @@ export async function updateCaseConsents(citizen: CitizenRow, ticketId: string, 
 async function aiTrackingView(ticketId: string, withTitles: boolean) {
   const [subtasks, support] = await Promise.all([
     listSubtasks(ticketId),
-    dbQuery(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND dedupe_key LIKE 'aiflow:%' AND status IN ('open','acknowledged') LIMIT 1`, [ticketId]),
+    dbQuery(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND ${HANDOVER_SQL} AND status IN ('open','acknowledged') LIMIT 1`, [ticketId]),
   ])
   return {
     flow: 'ai' as const,

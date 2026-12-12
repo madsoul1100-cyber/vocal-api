@@ -84,13 +84,13 @@ export async function sweepFollowUps(orgId: string): Promise<{ drafted: number; 
         language: comm.language === 'te' ? 'te' : 'en', approvalBy: ai ? 'citizen' : 'staff',
         escalationLevel: comm.escalation_level + 1, priorThread: prior,
       })
-      await createEscalation({
+      const authorityEsc = await createEscalation({
         orgId, ticketId: comm.ticket_id, taskId: comm.task_id, communicationId: draft.id, target: 'authority',
         level: comm.escalation_level + 1, trigger: 'no_reply', targetContactId: higher.id,
         reason: `No reply after ${comm.follow_up_count} follow-ups. Escalation email to ${higher.contact_name} drafted for approval.`,
         createdByAgent: 'escalation_agent', dedupeKey: `authority_escalation:${comm.thread_key ?? comm.id}`,
       })
-      if (ai) await tellCitizenAuthorityTrouble(orgId, comm.ticket_id, 'silent_escalated', office)
+      if (ai && authorityEsc) await tellCitizenAuthorityTrouble(orgId, comm.ticket_id, 'silent_escalated', office)
     } else {
       const escId = await createEscalation({
         orgId, ticketId: comm.ticket_id, taskId: comm.task_id, communicationId: comm.id, target: 'gro', trigger: 'no_reply',

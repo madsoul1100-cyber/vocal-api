@@ -611,6 +611,8 @@ export async function recordProviderEvent(args: {
       // AI-flow cases: an `aiflow:` key makes the support alert and re-alert sweeps pick it up, and the citizen is told.
       const authority = await import('../aiflow/authority.js')
       const ai = await authority.isAiTicket(comm.ticket_id)
+      // A provider retry after support already resolved this bounce must not open it (and message the citizen) again.
+      if (ai && (await dbQuery(`SELECT 1 FROM escalations WHERE dedupe_key = $1`, [`aiflow:bounce:${comm.id}`])).rowCount) return { matched: true }
       const escId = await createEscalation({
         orgId: comm.organization_id, ticketId: comm.ticket_id, communicationId: comm.id, target: 'gro', trigger: 'bounce',
         reason: `Email to ${[...bounced].join(', ') || 'authority'} bounced. Correct the contact and resend.`,

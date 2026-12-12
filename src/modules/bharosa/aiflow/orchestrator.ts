@@ -8,7 +8,8 @@ import { budgetExceeded } from './budget.js'
 import { sendSupportAlert } from './alerts.js'
 import { runReviewerBot, runSafetyBot, type CaseContext } from './bots.js'
 import { runTrackerBot } from './tracker.js'
-import { listSubtasks } from './subtasks.js'
+import { listSubtasks, resolutionPending } from './subtasks.js'
+import { HANDOVER_SQL } from './locks.js'
 import { hasPlan, renderPlanMessage, runAdvisorBot, runPlannerBot, saveSubtasks } from './planning.js'
 
 type Lang = 'te' | 'en'
@@ -170,6 +171,8 @@ async function replanAfterDecline(orgId: string, ticketId: string, lang: Lang, c
             max(created_at) FILTER (WHERE event_type = 'ai_replanned') AS replanned FROM case_events WHERE ticket_id = $1`, [ticketId])
   const { declined, replanned } = ev.rows[0] ?? {}
   if (!declined || (replanned && new Date(replanned) >= new Date(declined))) return false
+  // Still waiting for the citizen's answer to "is it resolved?": plan only after they say "Not yet".
+  if (await resolutionPending(ticketId)) return false
   const earlier = await listSubtasks(ticketId)
   if (!earlier.length || earlier.some((s) => s.status === 'open')) return false
   const plan = await retry(() => runPlannerBot(ctx, earlier))
@@ -220,7 +223,7 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
   if (last && last.role !== 'citizen') return { skipped: 'nothing_new' }
   // A case already handed to support stays with support.
   const open = await dbQuery(
-    `SELECT 1 FROM escalations WHERE ticket_id = $1 AND dedupe_key LIKE 'aiflow:%' AND status IN ('open','acknowledged') LIMIT 1`,
+    `SELECT 1 FROM escalations WHERE ticket_id = $1 AND ${HANDOVER_SQL} AND status IN ('open','acknowledged') LIMIT 1`,
     [ticketId],
   )
   if (open.rowCount) return { skipped: 'with_support' }

@@ -31,7 +31,7 @@ export async function getDashboardWebFlowComparison(orgId: string, resolved: Res
               COUNT(*) FILTER (WHERE t.outcome = 'resolved_by_org')::text AS resolved_by_org,
               AVG(EXTRACT(EPOCH FROM (t.closed_at - t.created_at)) / 3600) FILTER (WHERE t.stage = 'closed' AND t.closed_at IS NOT NULL)::text AS avg_hours,
               COUNT(*) FILTER (WHERE t.reopened_count > 0)::text AS reopened,
-              COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM escalations e WHERE e.ticket_id = t.id AND e.dedupe_key LIKE 'aiflow:%'))::text AS handed
+              COUNT(*) FILTER (WHERE EXISTS (SELECT 1 FROM escalations e WHERE e.ticket_id = t.id AND e.dedupe_key LIKE 'aiflow:%' AND e.dedupe_key NOT LIKE 'aiflow:bounce:%' AND e.dedupe_key NOT LIKE 'aiflow:no_reply%'))::text AS handed
        FROM tickets t
        WHERE t.organization_id = $1 AND t.created_at >= $2 AND t.created_at <= $3 AND ${territory.clause}
        GROUP BY t.flow`,

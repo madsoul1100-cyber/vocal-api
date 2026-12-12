@@ -2,9 +2,10 @@ import { dbQuery } from '@/lib/db.js'
 import { sendEmail } from '../comms/emailProvider.js'
 import { getBharosaSettings } from '../settings.js'
 import { spentTodayUsd } from './budget.js'
+import { HANDOVER_SQL } from './locks.js'
 
 const emails = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && x.includes('@')) : [])
-const BOT_AGENTS = ['safety', 'reviewer', 'planner', 'advisor', 'tracker', 'outreach']
+const BOT_AGENTS = ['safety', 'reviewer', 'planner', 'advisor', 'tracker']
 const pct = (n: number, d: number) => (d > 0 ? Math.round((n / d) * 1000) / 10 : 0)
 
 export interface Breach {
@@ -22,19 +23,22 @@ export async function getFlowMonitor(orgId: string) {
   const [created, open, handed, runs, failed, bounces, silent, blocked, openHandovers, autoClosed, reminders] = await Promise.all([
     n(`SELECT COUNT(*)::text AS n FROM tickets WHERE organization_id = $1 AND flow = 'ai' AND created_at >= ${since}`),
     n(`SELECT COUNT(*)::text AS n FROM tickets WHERE organization_id = $1 AND flow = 'ai' AND stage <> 'closed'`),
-    n(`SELECT COUNT(DISTINCT ticket_id)::text AS n FROM escalations WHERE organization_id = $1 AND dedupe_key LIKE 'aiflow:%' AND created_at >= ${since}`),
+    // New cases (created in the window) that were handed to support: the same group `created` counts, so the rate is a real share.
+    n(`SELECT COUNT(DISTINCT e.ticket_id)::text AS n FROM escalations e JOIN tickets t ON t.id = e.ticket_id
+       WHERE e.organization_id = $1 AND t.flow = 'ai' AND t.created_at >= ${since}
+         AND ${HANDOVER_SQL}`),
     n(`SELECT COUNT(*)::text AS n FROM ai_runs WHERE organization_id = $1 AND agent = ANY($2::text[]) AND created_at >= ${since}`, [BOT_AGENTS]),
     n(`SELECT COUNT(*)::text AS n FROM ai_runs WHERE organization_id = $1 AND agent = ANY($2::text[]) AND status IN ('failed','invalid_output') AND created_at >= ${since}`, [BOT_AGENTS]),
     n(`SELECT COUNT(*)::text AS n FROM escalations WHERE organization_id = $1 AND dedupe_key LIKE 'aiflow:bounce:%' AND created_at >= ${since}`),
     n(`SELECT COUNT(*)::text AS n FROM escalations WHERE organization_id = $1 AND dedupe_key LIKE 'aiflow:no_reply%' AND created_at >= ${since}`),
     n(`SELECT COUNT(*)::text AS n FROM escalations WHERE organization_id = $1 AND dedupe_key LIKE 'aiflow:draft_blocked:%' AND created_at >= ${since}`),
-    n(`SELECT COUNT(*)::text AS n FROM escalations WHERE organization_id = $1 AND dedupe_key LIKE 'aiflow:%' AND status = 'open'`),
+    n(`SELECT COUNT(*)::text AS n FROM escalations WHERE organization_id = $1 AND ${HANDOVER_SQL} AND status IN ('open','acknowledged')`),
     n(`SELECT COUNT(*)::text AS n FROM tickets WHERE organization_id = $1 AND flow = 'ai' AND outcome = 'citizen_unresponsive' AND closed_at >= ${since}`),
     n(`SELECT COUNT(*)::text AS n FROM case_events e JOIN tickets t ON t.id = e.ticket_id WHERE t.organization_id = $1 AND t.flow = 'ai' AND e.event_type = 'ai_reminder' AND e.created_at >= ${since}`),
   ])
   const oldest = await dbQuery<{ mins: string | null }>(
     `SELECT (EXTRACT(EPOCH FROM now() - min(created_at)) / 60)::int::text AS mins FROM escalations
-     WHERE organization_id = $1 AND dedupe_key LIKE 'aiflow:%' AND status = 'open'`,
+     WHERE organization_id = $1 AND ${HANDOVER_SQL} AND status IN ('open','acknowledged')`,
     [orgId],
   )
   const spend = await spentTodayUsd(orgId)
@@ -79,7 +83,7 @@ export async function sendFlowThresholdAlerts(orgId: string): Promise<number> {
     for (const b of m.breaches) {
       // Claim today's slot first so two sweeps cannot both send it.
       const claim = await dbQuery(
-        `INSERT INTO flow_alert_log (organization_id, alert_key, day, value) VALUES ($1,$2,CURRENT_DATE,$3) ON CONFLICT DO NOTHING RETURNING 1`,
+        `INSERT INTO flow_alert_log (organization_id, alert_key, day, value) VALUES ($1,$2,(now() AT TIME ZONE 'Asia/Kolkata')::date,$3) ON CONFLICT DO NOTHING RETURNING 1`,
         [orgId, b.key, b.value],
       )
       if (!claim.rowCount) continue
@@ -90,7 +94,7 @@ export async function sendFlowThresholdAlerts(orgId: string): Promise<number> {
         tags: { kind: 'ai_flow_threshold' },
       })
       if (r.ok) sent++
-      else await dbQuery(`DELETE FROM flow_alert_log WHERE organization_id = $1 AND alert_key = $2 AND day = CURRENT_DATE`, [orgId, b.key]) // retry on the next sweep
+      else await dbQuery(`DELETE FROM flow_alert_log WHERE organization_id = $1 AND alert_key = $2 AND day = (now() AT TIME ZONE 'Asia/Kolkata')::date`, [orgId, b.key]) // retry on the next sweep
     }
     return sent
   } catch (err) {
