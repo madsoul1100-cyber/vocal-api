@@ -4,8 +4,7 @@
  * Territory scoped only; ignores dashboard date picker.
  */
 
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import type { TicketStage } from '@/types/database.js'
 import {
   buildDashboardWebTerritoryMeta,
@@ -158,100 +157,12 @@ async function aggregateMonthlyStageSnapshotsPg(
   }))
 }
 
-async function aggregateMonthlyStageSnapshotsSupabase(
-  orgId: string,
-  resolved: ResolvedDashboardWebTerritoryFilters,
-  windows: ReturnType<typeof buildUtcMonthWindows>,
-): Promise<RawMonthlyStageRow[]> {
-  if (resolved.territoryIds.length === 0 && !resolved.includeNullTerritory) {
-    return []
-  }
-
-  const supabase = createDbClient()
-  const { data: tickets } = await supabase
-    .from('tickets')
-    .select('id, created_at, territory_id')
-    .eq('organization_id', orgId)
-
-  const territorySet = new Set(resolved.territoryIds)
-  const scopedTicketIds: string[] = []
-
-  for (const ticket of tickets ?? []) {
-    const tid = ticket.territory_id as string | null
-    const inTerritory =
-      (resolved.includeNullTerritory && tid == null) ||
-      (tid != null && territorySet.has(tid))
-    if (inTerritory) {
-      scopedTicketIds.push(ticket.id as string)
-    }
-  }
-
-  if (scopedTicketIds.length === 0) {
-    return []
-  }
-
-  const { data: historyRows } = await supabase
-    .from('ticket_stage_history')
-    .select('ticket_id, to_stage, created_at')
-    .in('ticket_id', scopedTicketIds)
-    .order('created_at', { ascending: true })
-
-  const historyByTicket = new Map<string, Array<{ to_stage: string; created_at: string }>>()
-  for (const row of historyRows ?? []) {
-    const ticketId = row.ticket_id as string
-    const list = historyByTicket.get(ticketId) ?? []
-    list.push({
-      to_stage: row.to_stage as string,
-      created_at: row.created_at as string,
-    })
-    historyByTicket.set(ticketId, list)
-  }
-
-  const ticketCreatedAt = new Map(
-    (tickets ?? [])
-      .filter((t) => scopedTicketIds.includes(t.id as string))
-      .map((t) => [t.id as string, new Date(t.created_at as string).getTime()]),
-  )
-
-  const counts = new Map<string, RawMonthlyStageRow>()
-
-  for (const window of windows) {
-    const snapshotEndMs = window.createdTo.getTime()
-    for (const ticketId of scopedTicketIds) {
-      const createdMs = ticketCreatedAt.get(ticketId)
-      if (createdMs == null || createdMs > snapshotEndMs) continue
-
-      const history = historyByTicket.get(ticketId) ?? []
-      let stage: TicketStage = 'to_do'
-      for (let i = history.length - 1; i >= 0; i -= 1) {
-        const entry = history[i]!
-        if (new Date(entry.created_at).getTime() <= snapshotEndMs) {
-          stage = normalizeStage(entry.to_stage)
-          break
-        }
-      }
-
-      const mapKey = `${window.key}::${stage}`
-      const existing = counts.get(mapKey)
-      if (existing) {
-        existing.count += 1
-      } else {
-        counts.set(mapKey, { month_key: window.key, stage, count: 1 })
-      }
-    }
-  }
-
-  return [...counts.values()]
-}
-
 export async function getStageMonthlyChart(
   orgId: string,
   resolved: ResolvedDashboardWebTerritoryFilters,
 ): Promise<StageMonthlyChartResponse> {
   const windows = buildUtcMonthWindows(resolved.monthCount)
-  const rows = isPostgresMode()
-    ? await aggregateMonthlyStageSnapshotsPg(orgId, resolved, windows)
-    : await aggregateMonthlyStageSnapshotsSupabase(orgId, resolved, windows)
+  const rows = await aggregateMonthlyStageSnapshotsPg(orgId, resolved, windows)
 
   const months = buildMonthBuckets(windows, rows)
   const total = months.reduce((sum, month) => sum + month.total, 0)

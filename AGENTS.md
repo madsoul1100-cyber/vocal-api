@@ -6,8 +6,8 @@
 
 - Work on **`dev` only** (or short-lived branches from `dev`). **`main` is production** — never commit/push there unless the owner asks for a release. No force-push, no `--no-verify`, no amend unless asked.
 - **Never** open, print, or commit secrets: `.env`, `.env.*`, `.env.local`, credentials, keys, or similar.
-- **Never run migrations, seeds, or DB setup against a non-local database.** If `DATABASE_URL` / Supabase points at RDS, staging, or production — do not migrate. Prefer local Postgres; ask the owner before any remote DB write.
-- Tests and checks must use **local Postgres, mocks, or pure offline scripts** — never real Supabase, AWS, Twilio, Sarvam, or production APIs from the agent.
+- **Never run migrations, seeds, or DB setup against a non-local database.** If `DATABASE_URL` points at RDS, staging, or production — do not migrate. Prefer local Postgres; ask the owner before any remote DB write.
+- Tests and checks must use **local Postgres, mocks, or pure offline scripts** — never real AWS, Twilio, Sarvam, or production APIs from the agent.
 - Scope: only files needed for the task. No drive-by refactors.
 
 ## Stack
@@ -15,7 +15,7 @@
 - **Language:** TypeScript (ESM, `"type": "module"`).
 - **Runtime:** Node.js via **Express** (`src/app.ts`, `src/index.ts`).
 - **Validation:** Zod. Auth: JWT (`jsonwebtoken`) + bcrypt.
-- **DB:** Prefer **`DATABASE_URL`** (PostgreSQL / RDS) via `pg` and `src/lib/db.ts`. Legacy path: Supabase JS (`src/lib/supabase.ts`) when `DATABASE_URL` is unset.
+- **DB:** Prefer **`DATABASE_URL`** (PostgreSQL / RDS) via `pg` and `src/lib/db.ts`. Queries go through the query-builder style client in `src/lib/dbClient.ts` (PostgreSQL adapter); `DATABASE_URL` is required.
 - **Other integrations:** AWS S3/SES, Twilio, Sarvam, WhatsApp/Telegram webhooks — do not call live remotes from agent-driven checks.
 - Tooling: `tsx`, `tsc` / `tsc-alias`. No Jest/Vitest in-repo today.
 
@@ -40,7 +40,7 @@
 ## Migrations & data
 
 - Every DB / migration / seed / import / backfill script needs **Sumukha's OK** first.
-- **Never** point `DATABASE_URL` or Supabase at a non-local DB from Claude. Prefer local Postgres only.
+- **Never** point `DATABASE_URL` at a non-local DB from Claude. Prefer local Postgres only.
 - Package scripts: `npm run db:*` (includes `db:migrate`, `db:setup`, `db:check`), `seed:*`, `backfill:*`, `import:*`.
 - Never point evals at production (`GUIDE_BASE` defaults to `http://localhost:3001`).
 

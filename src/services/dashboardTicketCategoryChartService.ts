@@ -1,5 +1,4 @@
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import {
   buildDashboardWebMeta,
   type ResolvedDashboardWebFilters,
@@ -220,79 +219,11 @@ async function aggregateCategoryCountsPg(
   }))
 }
 
-async function aggregateCategoryCountsSupabase(
-  orgId: string,
-  resolved: ResolvedDashboardWebFilters,
-): Promise<RawCategoryRow[]> {
-  const { dateRange, territoryIds, includeNullTerritory } = resolved
-  if (territoryIds.length === 0 && !includeNullTerritory) {
-    return []
-  }
-
-  const supabase = createDbClient()
-  const { data: categories } = await supabase
-    .from('issue_categories')
-    .select('id, name, level, parent_id')
-
-  const catById = new Map(
-    (categories ?? []).map((c) => [c.id as string, c as { id: string; name: string; level: number; parent_id: string | null }]),
-  )
-
-  function topLevelCategoryId(ticket: {
-    category_id: string | null
-    subcategory_id: string | null
-  }): { id: string | null; name: string | null } {
-    const cat = ticket.category_id ? catById.get(ticket.category_id) : null
-    const sub = ticket.subcategory_id ? catById.get(ticket.subcategory_id) : null
-    let topId: string | null = null
-    if (cat) topId = cat.level === 1 ? cat.id : cat.parent_id
-    else if (sub) topId = sub.level === 1 ? sub.id : sub.parent_id
-    if (!topId) return { id: null, name: null }
-    const top = catById.get(topId)
-    return { id: topId, name: top?.name ?? null }
-  }
-
-  let q = supabase
-    .from('tickets')
-    .select('category_id, subcategory_id, territory_id')
-    .eq('organization_id', orgId)
-    .gte('created_at', dateRange.createdFrom.toISOString())
-    .lte('created_at', dateRange.createdTo.toISOString())
-
-  const { data: tickets } = await q
-  const territorySet = new Set(territoryIds)
-  const counts = new Map<string, { id: string | null; name: string | null; count: number }>()
-
-  for (const t of tickets ?? []) {
-    const tid = t.territory_id as string | null
-    const inTerritory =
-      (includeNullTerritory && tid == null) || (tid != null && territorySet.has(tid))
-    if (!inTerritory) continue
-
-    const top = topLevelCategoryId(t as { category_id: string | null; subcategory_id: string | null })
-    const mapKey = top.id ?? '__uncategorized__'
-    const existing = counts.get(mapKey)
-    if (existing) {
-      existing.count += 1
-    } else {
-      counts.set(mapKey, { id: top.id, name: top.name, count: 1 })
-    }
-  }
-
-  return [...counts.values()].map((v) => ({
-    category_id: v.id,
-    category_name: v.name,
-    count: v.count,
-  }))
-}
-
 export async function getTicketCategoryChart(
   orgId: string,
   resolved: ResolvedDashboardWebFilters,
 ): Promise<TicketCategoryChartResponse> {
-  const rows = isPostgresMode()
-    ? await aggregateCategoryCountsPg(orgId, resolved)
-    : await aggregateCategoryCountsSupabase(orgId, resolved)
+  const rows = await aggregateCategoryCountsPg(orgId, resolved)
 
   const total = rows.reduce((sum, r) => sum + r.count, 0)
   const segments = buildSegments(rows, total, resolved.segmentLimit)

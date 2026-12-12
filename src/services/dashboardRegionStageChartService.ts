@@ -5,8 +5,7 @@
  * Tickets with `territory_id IS NULL` are excluded from region ranking.
  */
 
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import type { TicketStage } from '@/types/database.js'
 import { loadOrgTerritoryRowsCached } from '@/services/territoryService.js'
 import {
@@ -173,38 +172,6 @@ async function fetchTicketTerritoryStageCountsPg(
   }))
 }
 
-async function fetchTicketTerritoryStageCountsSupabase(
-  orgId: string,
-  resolved: ResolvedDashboardWebFilters,
-): Promise<RawTicketTerritoryStageRow[]> {
-  const { dateRange, territoryIds } = resolved
-  if (territoryIds.length === 0) return []
-
-  const supabase = createDbClient()
-  const territorySet = new Set(territoryIds)
-  const { data } = await supabase
-    .from('tickets')
-    .select('territory_id, stage')
-    .eq('organization_id', orgId)
-    .gte('created_at', dateRange.createdFrom.toISOString())
-    .lte('created_at', dateRange.createdTo.toISOString())
-    .not('territory_id', 'is', null)
-
-  const counts = new Map<string, number>()
-  for (const row of data ?? []) {
-    const tid = row.territory_id as string | null
-    if (!tid || !territorySet.has(tid)) continue
-    const stage = normalizeStage(row.stage as string)
-    const key = `${tid}\0${stage}`
-    counts.set(key, (counts.get(key) ?? 0) + 1)
-  }
-
-  return [...counts.entries()].map(([key, count]) => {
-    const [territory_id, stage] = key.split('\0')
-    return { territory_id: territory_id!, stage, count }
-  })
-}
-
 function rollupToRegions(
   rows: RawTicketTerritoryStageRow[],
   resolved: ResolvedDashboardWebFilters,
@@ -270,9 +237,7 @@ export async function getRegionStageChart(
   resolved: ResolvedDashboardWebFilters,
 ): Promise<RegionStageChartResponse> {
   const barLevel = resolveBarTerritoryLevel(resolved)
-  const rows = isPostgresMode()
-    ? await fetchTicketTerritoryStageCountsPg(orgId, resolved)
-    : await fetchTicketTerritoryStageCountsSupabase(orgId, resolved)
+  const rows = await fetchTicketTerritoryStageCountsPg(orgId, resolved)
 
   const territoryRows = await loadOrgTerritoryRowsCached(orgId)
   const regionCounts = rollupToRegions(rows, resolved, barLevel, territoryRows)

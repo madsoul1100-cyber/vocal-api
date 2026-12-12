@@ -26,9 +26,9 @@ if (!ORG_ID) {
 }
 
 async function main() {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: levels } = await supabase
+  const { data: levels } = await dbClient
     .from('territory_level_definitions')
     .select('id, level_order')
     .eq('organization_id', ORG_ID!)
@@ -36,7 +36,7 @@ async function main() {
 
   const level1Ids = new Set((levels ?? []).map((l) => l.id as string))
 
-  const { data: rows, error } = await supabase
+  const { data: rows, error } = await dbClient
     .from('territories')
     .select('id, name, parent_territory_id, level_definition_id, active')
     .eq('organization_id', ORG_ID!)
@@ -67,7 +67,7 @@ async function main() {
   if (dryRun) return
 
   const ids = junk.map((j) => j.id as string)
-  const { error: updErr } = await supabase
+  const { error: updErr } = await dbClient
     .from('territories')
     .update({ active: false, updated_at: new Date().toISOString() })
     .in('id', ids)

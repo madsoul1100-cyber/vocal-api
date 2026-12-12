@@ -152,7 +152,7 @@ router.post('/', async (req, res) => {
     return
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const telegramUserId = String(msg.from.id)
   const messageType = detectMessageType(msg)
   const rawText = msg.text ?? msg.caption ?? null
@@ -175,7 +175,7 @@ router.post('/', async (req, res) => {
       citizenId,
     )
 
-    const { data: conv } = await supabase
+    const { data: conv } = await dbClient
       .from('channel_conversations')
       .select('id, state, current_step, metadata_json')
       .eq('id', conversationId)
@@ -185,7 +185,7 @@ router.post('/', async (req, res) => {
     const draft: Draft =
       (conv?.metadata_json as { draft?: Draft } | null)?.draft ?? {}
 
-    await supabase.from('channel_messages').insert({
+    await dbClient.from('channel_messages').insert({
       conversation_id: conversationId,
       organization_id: ORG_ID,
       channel: 'telegram',
@@ -210,7 +210,7 @@ router.post('/', async (req, res) => {
     }
 
     await handleInboundMessage({
-      supabase,
+      dbClient,
       organizationId: ORG_ID,
       conversationId,
       citizenId,
@@ -220,7 +220,7 @@ router.post('/', async (req, res) => {
     })
   } catch (err) {
     console.error('[Telegram webhook error]', err)
-    await supabase
+    await dbClient
       .from('audit_logs')
       .insert({
         organization_id: ORG_ID,

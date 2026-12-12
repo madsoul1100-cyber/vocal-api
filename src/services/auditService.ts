@@ -1,5 +1,4 @@
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 
 export const AUDIT_ALLOWED_ROLES = ['super_admin', 'central_support']
 
@@ -49,10 +48,7 @@ export async function listAuditLogs(
   const eventFilter = sanitizeEventFilter(opts.event)
   const actor = opts.actor && opts.actor !== 'all' ? opts.actor : undefined
 
-  if (isPostgresMode()) {
-    return listAuditLogsPg(orgId, { actor, eventFilter, page, limit, offset })
-  }
-  return listAuditLogsSupabase(orgId, { actor, eventFilter, page, limit, offset })
+  return listAuditLogsPg(orgId, { actor, eventFilter, page, limit, offset })
 }
 
 async function listAuditLogsPg(
@@ -104,49 +100,6 @@ async function listAuditLogsPg(
       metadata_json: (row.metadata_json as Record<string, unknown> | null) ?? null,
     })),
     count,
-    page: opts.page,
-    limit: opts.limit,
-  }
-}
-
-async function listAuditLogsSupabase(
-  orgId: string,
-  opts: {
-    actor?: string
-    eventFilter?: string
-    page: number
-    limit: number
-    offset: number
-  },
-): Promise<ListAuditLogsResult> {
-  const supabase = createDbClient()
-
-  let query = supabase
-    .from('audit_logs')
-    .select(
-      `
-      id, event_type, entity_type, entity_id, actor_type, created_at,
-      source_ip, metadata_json,
-      users!audit_logs_actor_user_id_fkey(full_name)
-    `,
-      { count: 'exact' },
-    )
-    .eq('organization_id', orgId)
-    .order('created_at', { ascending: false })
-    .range(opts.offset, opts.offset + opts.limit - 1)
-
-  if (opts.actor) {
-    query = query.eq('actor_type', opts.actor)
-  }
-  if (opts.eventFilter) {
-    query = query.ilike('event_type', `%${opts.eventFilter}%`)
-  }
-
-  const { data, count } = await query
-
-  return {
-    events: (data ?? []) as unknown as AuditLogRow[],
-    count: count ?? 0,
     page: opts.page,
     limit: opts.limit,
   }

@@ -21,8 +21,8 @@ export async function getCurrentVocalUser(req: Request) {
   const payload = verifyAccessToken(token)
   if (!payload?.sub) return null
 
-  const supabase = createDbClient()
-  const { data, error } = await supabase
+  const dbClient = createDbClient()
+  const { data, error } = await dbClient
     .from('users')
     .select(USER_SELECT)
     .eq('id', payload.sub)
@@ -31,7 +31,7 @@ export async function getCurrentVocalUser(req: Request) {
 
   if (error || !data) return null
 
-  void supabase
+  void dbClient
     .from('users')
     .update({ last_login_at: new Date().toISOString() })
     .eq('id', data.id)

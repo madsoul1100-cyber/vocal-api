@@ -51,9 +51,9 @@ function isPrivilegedRole(role: string | null | undefined): boolean {
 async function hasCitizenContactedHistory(
   ticketId: string,
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { count: historyCount, error: histErr } = await supabase
+  const { count: historyCount, error: histErr } = await dbClient
     .from('ticket_stage_history')
     .select('id', { count: 'exact', head: true })
     .eq('ticket_id', ticketId)
@@ -75,9 +75,9 @@ async function hasCitizenContactedHistory(
 async function hasClosureNote(
   ticketId: string,
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { count: noteCount, error: noteErr } = await supabase
+  const { count: noteCount, error: noteErr } = await dbClient
     .from('ticket_notes')
     .select('id', { count: 'exact', head: true })
     .eq('ticket_id', ticketId)
@@ -106,9 +106,9 @@ async function validateCloseAllowed(
 }
 
 export async function acceptTicket(user: VocalUser, ticketId: string) {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: assignment } = await supabase
+  const { data: assignment } = await dbClient
     .from('ticket_assignments')
     .select('id, ticket_id, worker_user_id, status, expires_at')
     .eq('ticket_id', ticketId)
@@ -124,7 +124,7 @@ export async function acceptTicket(user: VocalUser, ticketId: string) {
     return { ok: false as const, status: 422, error: 'Assignment offer has expired' }
   }
 
-  const { data: ticket } = await supabase
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('id, organization_id, stage, sub_status, anonymous_flag, citizen_id')
     .eq('id', ticketId)
@@ -143,7 +143,7 @@ export async function acceptTicket(user: VocalUser, ticketId: string) {
   }
 
   const now = new Date().toISOString()
-  const { data: orgSettings } = await supabase
+  const { data: orgSettings } = await dbClient
     .from('organization_settings')
     .select('first_contact_sla_hours, resolution_plan_sla_hours')
     .eq('organization_id', user.organization_id)
@@ -154,9 +154,9 @@ export async function acceptTicket(user: VocalUser, ticketId: string) {
   const slaFirstContactDueAt = new Date(Date.now() + firstContactHours * 60 * 60 * 1000).toISOString()
   const slaResolutionDueAt = new Date(Date.now() + resolutionHours * 60 * 60 * 1000).toISOString()
 
-  await supabase.from('ticket_assignments').update({ status: 'accepted', responded_at: now }).eq('id', assignment.id)
+  await dbClient.from('ticket_assignments').update({ status: 'accepted', responded_at: now }).eq('id', assignment.id)
 
-  await supabase
+  await dbClient
     .from('tickets')
     .update({
       stage: 'in_progress',
@@ -170,7 +170,7 @@ export async function acceptTicket(user: VocalUser, ticketId: string) {
     })
     .eq('id', ticketId)
 
-  await supabase.from('ticket_stage_history').insert({
+  await dbClient.from('ticket_stage_history').insert({
     ticket_id: ticketId,
     from_stage: ticket.stage,
     to_stage: 'in_progress',
@@ -182,12 +182,12 @@ export async function acceptTicket(user: VocalUser, ticketId: string) {
   })
 
   if (!ticket.anonymous_flag && ticket.citizen_id) {
-    await supabase
+    await dbClient
       .from('tickets')
       .update({ citizen_identity_revealed_at: now, citizen_identity_revealed_by: user.id })
       .eq('id', ticketId)
 
-    await supabase.from('audit_logs').insert({
+    await dbClient.from('audit_logs').insert({
       organization_id: user.organization_id,
       event_type: 'citizen_identity_revealed',
       entity_type: 'ticket',
@@ -198,7 +198,7 @@ export async function acceptTicket(user: VocalUser, ticketId: string) {
     })
   }
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'ticket_accepted',
     entity_type: 'ticket',
@@ -223,8 +223,8 @@ export async function rejectTicket(user: VocalUser, ticketId: string, reason: st
     return { ok: false as const, status: 400, error: 'Invalid rejection reason' }
   }
 
-  const supabase = createDbClient()
-  const { data: assignment } = await supabase
+  const dbClient = createDbClient()
+  const { data: assignment } = await dbClient
     .from('ticket_assignments')
     .select('id, ticket_id, worker_user_id, status')
     .eq('ticket_id', ticketId)
@@ -236,7 +236,7 @@ export async function rejectTicket(user: VocalUser, ticketId: string, reason: st
     return { ok: false as const, status: 404, error: 'No active offer found' }
   }
 
-  const { data: ticket } = await supabase
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('id, organization_id, stage, sub_status, assignment_attempt_count')
     .eq('id', ticketId)
@@ -247,7 +247,7 @@ export async function rejectTicket(user: VocalUser, ticketId: string, reason: st
   }
 
   const now = new Date().toISOString()
-  await supabase
+  await dbClient
     .from('ticket_assignments')
     .update({
       status: 'rejected',
@@ -258,7 +258,7 @@ export async function rejectTicket(user: VocalUser, ticketId: string, reason: st
     .eq('id', assignment.id)
 
   const newAttemptCount = ((ticket.assignment_attempt_count as number) ?? 0) + 1
-  await supabase
+  await dbClient
     .from('tickets')
     .update({
       stage: 'on_hold',
@@ -271,7 +271,7 @@ export async function rejectTicket(user: VocalUser, ticketId: string, reason: st
     })
     .eq('id', ticketId)
 
-  await supabase.from('ticket_stage_history').insert({
+  await dbClient.from('ticket_stage_history').insert({
     ticket_id: ticketId,
     from_stage: ticket.stage,
     to_stage: 'on_hold',
@@ -282,7 +282,7 @@ export async function rejectTicket(user: VocalUser, ticketId: string, reason: st
     system_action: false,
   })
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'ticket_rejected',
     entity_type: 'ticket',
@@ -311,8 +311,8 @@ export async function requestTicketClosure(
     return { ok: false as const, status: 403, error: 'Only ground workers can request ticket closure' }
   }
 
-  const supabase = createDbClient()
-  const { data: ticket } = await supabase
+  const dbClient = createDbClient()
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('id, organization_id, stage, sub_status, owner_user_id')
     .eq('id', ticketId)
@@ -355,7 +355,7 @@ export async function requestTicketClosure(
   const now = new Date().toISOString()
   const newStage = stageForSubStatus(PENDING_CLOSURE_SUB_STATUS)
 
-  await supabase
+  await dbClient
     .from('tickets')
     .update({
       stage: newStage,
@@ -366,7 +366,7 @@ export async function requestTicketClosure(
     })
     .eq('id', ticketId)
 
-  await supabase.from('ticket_stage_history').insert({
+  await dbClient.from('ticket_stage_history').insert({
     ticket_id: ticketId,
     from_stage: ticket.stage,
     to_stage: newStage,
@@ -377,7 +377,7 @@ export async function requestTicketClosure(
     system_action: false,
   })
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'ticket_closure_requested',
     entity_type: 'ticket',
@@ -470,8 +470,8 @@ export async function updateTicketStatus(
 
   const newStage = stageForSubStatus(subStatus)
 
-  const supabase = createDbClient()
-  const { data: ticket } = await supabase
+  const dbClient = createDbClient()
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('id, organization_id, stage, sub_status, owner_user_id, first_contacted_at')
     .eq('id', ticketId)
@@ -563,7 +563,7 @@ export async function updateTicketStatus(
     updates.needs_triage = false
   }
 
-  await supabase.from('tickets').update(updates).eq('id', ticketId)
+  await dbClient.from('tickets').update(updates).eq('id', ticketId)
 
   const channelRaw = options?.contact_channel?.trim().toLowerCase()
   const changeReason =
@@ -571,7 +571,7 @@ export async function updateTicketStatus(
       ? `Status updated by user (contact: ${channelRaw})`
       : 'Status updated by user'
 
-  await supabase.from('ticket_stage_history').insert({
+  await dbClient.from('ticket_stage_history').insert({
     ticket_id: ticketId,
     from_stage: ticket.stage,
     to_stage: newStage,
@@ -582,7 +582,7 @@ export async function updateTicketStatus(
     system_action: false,
   })
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'ticket_status_changed',
     entity_type: 'ticket',

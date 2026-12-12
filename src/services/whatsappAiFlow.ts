@@ -89,7 +89,7 @@ export interface WhatsAppConversationMeta {
 }
 
 export interface AiFlowContext {
-  supabase: DbClient
+  dbClient: DbClient
   organizationId: string
   conversationId: string
   citizenId: string
@@ -336,7 +336,7 @@ async function persistMeta(ctx: AiFlowContext, step: WhatsAppAiStep, meta: Whats
     ticketPickerOptions: meta.ticketPickerOptions ?? null,
     preferredLanguage: meta.preferredLanguage ?? null,
   }
-  const { error } = await ctx.supabase
+  const { error } = await ctx.dbClient
     .from('channel_conversations')
     .update({
       current_step: step,
@@ -395,7 +395,7 @@ async function persistTicketMediaRows(
       }
     }),
   )
-  const { error } = await ctx.supabase.from('ticket_attachments').insert(rows)
+  const { error } = await ctx.dbClient.from('ticket_attachments').insert(rows)
   if (error) {
     waLogError('ai.media', 'attachment insert failed', error, { ticketId })
     return 0
@@ -410,7 +410,7 @@ async function attachMediaToTicketByNumber(
   ticketNumber: string,
 ): Promise<{ ok: boolean; ticketId?: string }> {
   if (!ctx.msg.media) return { ok: false }
-  const { data: ticket, error } = await ctx.supabase
+  const { data: ticket, error } = await ctx.dbClient
     .from('tickets')
     .select('id')
     .eq('organization_id', ctx.organizationId)
@@ -431,7 +431,7 @@ async function handleTicketStatusRequest(
 ): Promise<void> {
   const lang = replyLang(ctx, userText)
   const result = await offerTicketStatusFlow({
-    supabase: ctx.supabase,
+    dbClient: ctx.dbClient,
     organizationId: ctx.organizationId,
     citizenId: ctx.citizenId,
     channelUserId: ctx.msg.chat_id,
@@ -506,7 +506,7 @@ async function handleWhatsAppIntakeLadder(
       return true
     }
 
-    const tickets = await fetchCitizenTickets(ctx.supabase, ctx.organizationId, ctx.citizenId, 5)
+    const tickets = await fetchCitizenTickets(ctx.dbClient, ctx.organizationId, ctx.citizenId, 5)
     if (tickets.length > 0) {
       const lines = tickets
         .map((t, i) => {
@@ -820,7 +820,7 @@ export async function handleInboundMessageAi(ctx: AiFlowContext): Promise<void> 
     }
     const picked = resolveTicketPickerChoice(text, ctx.meta.ticketPickerOptions)
     if (picked) {
-      await sendTicketStatus(ctx.msg.chat_id, ctx.supabase, ctx.organizationId, picked, lang)
+      await sendTicketStatus(ctx.msg.chat_id, ctx.dbClient, ctx.organizationId, picked, lang)
       await persistMeta(ctx, ctx.currentStep, {
         ...ctx.meta,
         ticketPickerOptions: null,

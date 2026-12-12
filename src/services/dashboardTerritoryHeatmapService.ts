@@ -6,8 +6,7 @@
  * Tickets with territory_id IS NULL are excluded (not counted on any district).
  */
 
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import {
   DEFAULT_TERRITORY_STATE_NAME,
   getTerritoryPickerBootstrap,
@@ -295,67 +294,13 @@ async function aggregateOpenCountsPg(
   return res.rows.map((r) => ({ territory_id: r.territory_id, count: Number(r.c) }))
 }
 
-async function aggregateCountsSupabase(
-  orgId: string,
-  filters: ResolvedDashboardWebHeatmapFilters,
-): Promise<Array<{ territory_id: string; count: number }>> {
-  const supabase = createDbClient()
-
-  if (filters.metric === 'created') {
-    const { data } = await supabase
-      .from('tickets')
-      .select('territory_id')
-      .eq('organization_id', orgId)
-      .not('territory_id', 'is', null)
-      .gte('created_at', filters.windowFrom!.toISOString())
-      .lte('created_at', filters.windowTo!.toISOString())
-    return countByTerritory(data)
-  }
-
-  if (filters.metric === 'closed') {
-    const { data } = await supabase
-      .from('tickets')
-      .select('territory_id')
-      .eq('organization_id', orgId)
-      .not('territory_id', 'is', null)
-      .eq('stage', 'closed')
-      .not('closed_at', 'is', null)
-      .gte('closed_at', filters.windowFrom!.toISOString())
-      .lte('closed_at', filters.windowTo!.toISOString())
-    return countByTerritory(data)
-  }
-
-  const { data } = await supabase
-    .from('tickets')
-    .select('territory_id')
-    .eq('organization_id', orgId)
-    .not('territory_id', 'is', null)
-    .in('stage', [...OPEN_STAGES])
-  return countByTerritory(data)
-}
-
-function countByTerritory(
-  rows: Array<{ territory_id: string | null }> | null,
-): Array<{ territory_id: string; count: number }> {
-  const counts = new Map<string, number>()
-  for (const row of rows ?? []) {
-    const tid = row.territory_id
-    if (!tid) continue
-    counts.set(tid, (counts.get(tid) ?? 0) + 1)
-  }
-  return [...counts.entries()].map(([territory_id, count]) => ({ territory_id, count }))
-}
-
 async function aggregateTerritoryCounts(
   orgId: string,
   filters: ResolvedDashboardWebHeatmapFilters,
 ): Promise<Array<{ territory_id: string; count: number }>> {
-  if (isPostgresMode()) {
-    if (filters.metric === 'created') return aggregateCreatedCountsPg(orgId, filters)
-    if (filters.metric === 'closed') return aggregateClosedCountsPg(orgId, filters)
-    return aggregateOpenCountsPg(orgId)
-  }
-  return aggregateCountsSupabase(orgId, filters)
+  if (filters.metric === 'created') return aggregateCreatedCountsPg(orgId, filters)
+  if (filters.metric === 'closed') return aggregateClosedCountsPg(orgId, filters)
+  return aggregateOpenCountsPg(orgId)
 }
 
 export async function getTerritoryHeatmapChart(

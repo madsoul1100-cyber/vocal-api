@@ -1,5 +1,5 @@
 import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import {
   generateAmplifyContent,
   LANGUAGES,
@@ -69,30 +69,14 @@ async function loadAmplifySessionTicketAccess(
   sessionId: string,
   orgId: string,
 ): Promise<{ id: string; owner_user_id: string | null } | null> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ id: string; owner_user_id: string | null }>(
-      `SELECT t.id, t.owner_user_id
-       FROM amplify_sessions s
-       INNER JOIN tickets t ON t.id = s.ticket_id
-       WHERE s.id = $1 AND s.organization_id = $2`,
-      [sessionId, orgId],
-    )
-    return res.rows[0] ?? null
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('amplify_sessions')
-    .select('tickets(id, owner_user_id)')
-    .eq('id', sessionId)
-    .eq('organization_id', orgId)
-    .maybeSingle()
-
-  if (!data) return null
-  const ticket = Array.isArray(data.tickets) ? data.tickets[0] : data.tickets
-  if (!ticket || typeof ticket !== 'object') return null
-  const row = ticket as { id: string; owner_user_id: string | null }
-  return { id: row.id, owner_user_id: row.owner_user_id ?? null }
+  const res = await dbQuery<{ id: string; owner_user_id: string | null }>(
+    `SELECT t.id, t.owner_user_id
+     FROM amplify_sessions s
+     INNER JOIN tickets t ON t.id = s.ticket_id
+     WHERE s.id = $1 AND s.organization_id = $2`,
+    [sessionId, orgId],
+  )
+  return res.rows[0] ?? null
 }
 
 export async function assertAmplifySessionAccess(
@@ -151,10 +135,7 @@ export async function listAmplifySessions(
   user: AmplifyActor,
 ): Promise<{ sessions: AmplifySessionListItem[]; count: number }> {
   const workerScope = user.roles?.name === 'ground_worker' ? user.id : null
-  if (isPostgresMode()) {
-    return listAmplifySessionsPg(user.organization_id, workerScope)
-  }
-  return listAmplifySessionsSupabase(user.organization_id, workerScope)
+  return listAmplifySessionsPg(user.organization_id, workerScope)
 }
 
 async function listAmplifySessionsPg(
@@ -209,90 +190,6 @@ async function listAmplifySessionsPg(
   return { sessions: res.rows, count }
 }
 
-async function loadWorkerAmplifyTicketIds(
-  orgId: string,
-  workerUserId: string,
-): Promise<string[]> {
-  const supabase = createDbClient()
-  const ids = new Set<string>()
-
-  const { data: owned } = await supabase
-    .from('tickets')
-    .select('id')
-    .eq('organization_id', orgId)
-    .eq('owner_user_id', workerUserId)
-
-  for (const row of owned ?? []) {
-    ids.add(row.id as string)
-  }
-
-  const { data: filed } = await supabase
-    .from('audit_logs')
-    .select('entity_id')
-    .eq('entity_type', 'ticket')
-    .eq('event_type', 'worker_filed_ticket')
-    .eq('actor_user_id', workerUserId)
-
-  for (const row of filed ?? []) {
-    if (row.entity_id) ids.add(row.entity_id as string)
-  }
-
-  return [...ids]
-}
-
-async function listAmplifySessionsSupabase(
-  orgId: string,
-  workerUserId: string | null,
-): Promise<{ sessions: AmplifySessionListItem[]; count: number }> {
-  const supabase = createDbClient()
-
-  if (workerUserId) {
-    const ticketIds = await loadWorkerAmplifyTicketIds(orgId, workerUserId)
-    if (ticketIds.length === 0) {
-      return { sessions: [], count: 0 }
-    }
-
-    const { data, count } = await supabase
-      .from('amplify_sessions')
-      .select(
-        `
-        id, status, created_at, updated_at,
-        tickets(id, ticket_number, title),
-        users!amplify_sessions_created_by_fkey(full_name)
-      `,
-        { count: 'exact' },
-      )
-      .eq('organization_id', orgId)
-      .in('ticket_id', ticketIds)
-      .order('created_at', { ascending: false })
-      .limit(50)
-
-    return {
-      sessions: (data ?? []) as unknown as AmplifySessionListItem[],
-      count: count ?? 0,
-    }
-  }
-
-  const { data, count } = await supabase
-    .from('amplify_sessions')
-    .select(
-      `
-      id, status, created_at, updated_at,
-      tickets(id, ticket_number, title),
-      users!amplify_sessions_created_by_fkey(full_name)
-    `,
-      { count: 'exact' },
-    )
-    .eq('organization_id', orgId)
-    .order('created_at', { ascending: false })
-    .limit(50)
-
-  return {
-    sessions: (data ?? []) as unknown as AmplifySessionListItem[],
-    count: count ?? 0,
-  }
-}
-
 export async function getAmplifySession(
   user: AmplifyActor,
   sessionId: string,
@@ -300,9 +197,7 @@ export async function getAmplifySession(
   const access = await assertAmplifySessionAccess(user, sessionId)
   if (!access.ok) return null
 
-  const detail = isPostgresMode()
-    ? await getAmplifySessionPg(user.organization_id, sessionId)
-    : await getAmplifySessionSupabase(user.organization_id, sessionId)
+  const detail = await getAmplifySessionPg(user.organization_id, sessionId)
 
   if (!detail) return null
 
@@ -399,77 +294,13 @@ async function getAmplifySessionPg(
   }
 }
 
-async function getAmplifySessionSupabase(
-  orgId: string,
-  sessionId: string,
-): Promise<AmplifySessionDetail | null> {
-  const supabase = createDbClient()
-
-  const { data: session } = await supabase
-    .from('amplify_sessions')
-    .select(
-      `
-      id, status, created_at, ticket_id, organization_id,
-      tickets(
-        id, ticket_number, title,
-        original_issue_text, normalized_summary,
-        location_text, latitude, longitude, severity
-      )
-    `,
-    )
-    .eq('id', sessionId)
-    .maybeSingle()
-
-  if (!session || session.organization_id !== orgId) return null
-
-  await syncAllAmplifySourcesFromTicket(sessionId, session.ticket_id as string)
-
-  const [{ data: sources }, { data: outputs }] = await Promise.all([
-    supabase
-      .from('amplify_source_selections')
-      .select('id, source_type, source_content, included, source_ref_id')
-      .eq('session_id', sessionId)
-      .order('source_type', { ascending: true }),
-    supabase
-      .from('amplify_generated_outputs')
-      .select('id, output_format, tone, content, model_used, generated_at, metadata_json')
-      .eq('session_id', sessionId)
-      .order('generated_at', { ascending: false }),
-  ])
-
-  const ticket = Array.isArray(session.tickets) ? session.tickets[0] : session.tickets
-
-  return {
-    id: session.id,
-    status: session.status,
-    created_at: session.created_at,
-    ticket_id: session.ticket_id,
-    organization_id: session.organization_id,
-    tickets: ticket ?? null,
-    sources: await enrichAmplifySources(
-      (sources ?? []) as Array<{
-        id: string
-        source_type: string
-        source_content: string | null
-        included: boolean
-        source_ref_id: string | null
-      }>,
-      session.ticket_id as string,
-    ),
-    outputs: (outputs ?? []) as AmplifySessionDetail['outputs'],
-    platforms: PLATFORMS,
-    tones: TONES,
-    languages: LANGUAGES,
-  }
-}
-
 export async function createAmplifySession(
   user: AmplifyActor,
   ticketId: string,
 ): Promise<{ ok: true; id: string; reused: boolean } | { ok: false; status: number; error: string }> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: ticket } = await supabase
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('id, organization_id, owner_user_id, original_issue_text, normalized_summary, stage')
     .eq('id', ticketId)
@@ -487,7 +318,7 @@ export async function createAmplifySession(
     return { ok: false, status: ticketAccess.status, error: ticketAccess.error }
   }
 
-  const { data: existing } = await supabase
+  const { data: existing } = await dbClient
     .from('amplify_sessions')
     .select('id')
     .eq('ticket_id', ticketId)
@@ -501,7 +332,7 @@ export async function createAmplifySession(
     return { ok: true, id: existing.id as string, reused: true }
   }
 
-  const { data: session, error } = await supabase
+  const { data: session, error } = await dbClient
     .from('amplify_sessions')
     .insert({
       ticket_id: ticketId,
@@ -523,10 +354,10 @@ export async function createAmplifySession(
       normalized_summary: ticket.normalized_summary as string | null,
     },
     ticketId,
-    supabase,
+    dbClient,
   )
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'amplify_session_created',
     entity_type: 'amplify_session',
@@ -587,9 +418,9 @@ export async function generateAmplifyDraft(
     return { ok: false, status: 400, error: 'Invalid tone' }
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: session } = await supabase
+  const { data: session } = await dbClient
     .from('amplify_sessions')
     .select('id, organization_id, ticket_id')
     .eq('id', sessionId)
@@ -599,7 +430,7 @@ export async function generateAmplifyDraft(
     return { ok: false, status: 404, error: 'Session not found' }
   }
 
-  let sourcesQuery = supabase
+  let sourcesQuery = dbClient
     .from('amplify_source_selections')
     .select('id, source_type, source_content, included, source_ref_id')
     .eq('session_id', sessionId)
@@ -612,7 +443,7 @@ export async function generateAmplifyDraft(
 
   const { data: sources } = await sourcesQuery
 
-  const { data: ticket } = await supabase
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('ticket_number, title')
     .eq('id', session.ticket_id)
@@ -639,7 +470,7 @@ export async function generateAmplifyDraft(
     extraContext: body.extra_context,
   })
 
-  const { data: output, error } = await supabase
+  const { data: output, error } = await dbClient
     .from('amplify_generated_outputs')
     .insert({
       session_id: sessionId,
@@ -662,7 +493,7 @@ export async function generateAmplifyDraft(
     return { ok: false, status: 500, error: error?.message ?? 'Insert failed' }
   }
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'amplify_content_generated',
     entity_type: 'amplify_session',

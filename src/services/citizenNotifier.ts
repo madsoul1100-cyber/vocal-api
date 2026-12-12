@@ -110,9 +110,9 @@ export async function notifyCitizenOfTicketUpdate(args: {
   key?: EventKey
 }): Promise<{ sent: boolean; reason?: string }> {
   try {
-    const supabase = createDbClient()
+    const dbClient = createDbClient()
 
-    const { data: ticket } = await supabase
+    const { data: ticket } = await dbClient
       .from('tickets')
       .select('id, organization_id, ticket_number, citizen_id, source_channel')
       .eq('id', args.ticketId)
@@ -125,7 +125,7 @@ export async function notifyCitizenOfTicketUpdate(args: {
       channel = 'telegram'
     }
 
-    let { data: identity } = await supabase
+    let { data: identity } = await dbClient
       .from('citizen_channel_identities')
       .select('channel, channel_user_id')
       .eq('citizen_id', ticket.citizen_id)
@@ -135,7 +135,7 @@ export async function notifyCitizenOfTicketUpdate(args: {
       .maybeSingle()
 
     if (!identity) {
-      const { data: fallback } = await supabase
+      const { data: fallback } = await dbClient
         .from('citizen_channel_identities')
         .select('channel, channel_user_id')
         .eq('citizen_id', ticket.citizen_id)
@@ -160,7 +160,7 @@ export async function notifyCitizenOfTicketUpdate(args: {
 
     let workerName: string | null = null
     if (args.workerUserId) {
-      const { data: worker } = await supabase
+      const { data: worker } = await dbClient
         .from('users')
         .select('full_name')
         .eq('id', args.workerUserId)
@@ -182,7 +182,7 @@ export async function notifyCitizenOfTicketUpdate(args: {
       await sendTelegramMessage(identity.channel_user_id, body)
     }
 
-    const { data: conv } = await supabase
+    const { data: conv } = await dbClient
       .from('channel_conversations')
       .select('id')
       .eq('organization_id', ticket.organization_id)
@@ -193,7 +193,7 @@ export async function notifyCitizenOfTicketUpdate(args: {
       .maybeSingle()
 
     if (conv) {
-      await supabase.from('channel_messages').insert({
+      await dbClient.from('channel_messages').insert({
         conversation_id: conv.id,
         organization_id: ticket.organization_id,
         channel,

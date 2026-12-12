@@ -1,14 +1,13 @@
 /**
  * Ticket Query Helpers
  *
- * Composable Supabase queries for ticket reads.
+ * Composable queries for ticket reads.
  * Always scoped by org. RLS adds additional user-level scoping.
  */
 
 import type { DbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import { SQL_TICKET_LIST } from '@/lib/postgresCompat/embedSql.js'
-import { createDbClient } from '@/lib/dbClient.js'
 import type { TicketStage, Severity, TicketSubStatus } from '@/types/database.js'
 import { SUB_STATUS_LABELS } from '@/types/database.js'
 import { isValidSubStatus } from '@/lib/ticketStatusCatalog.js'
@@ -193,11 +192,11 @@ export interface TicketFilters {
 }
 
 export async function queryTickets(
-  supabase: DbClient,
+  dbClient: DbClient,
   orgId: string,
   filters: TicketFilters = {},
 ) {
-  let query = supabase
+  let query = dbClient
     .from('tickets')
     .select(TICKET_LIST_SELECT, { count: 'exact' })
     .eq('organization_id', orgId)
@@ -520,97 +519,11 @@ async function listTicketsV2Pg(
   }
 }
 
-async function listTicketsV2Supabase(
-  orgId: string,
-  opts: TicketListV2Options,
-): Promise<TicketListV2Result> {
-  const supabase = createDbClient()
-
-  let query = supabase
-    .from('tickets')
-    .select(TICKET_LIST_SELECT, { count: 'exact' })
-    .eq('organization_id', orgId)
-
-  if (opts.stage) query = query.eq('stage', opts.stage)
-  if (opts.severity) query = query.eq('severity', opts.severity)
-  if (opts.needsTriage === true) query = query.eq('needs_triage', true)
-  else if (opts.needsTriage === false) query = query.eq('needs_triage', false)
-  if (opts.needsClosureReview === true) query = query.eq('needs_closure_review', true)
-  else if (opts.needsClosureReview === false) query = query.eq('needs_closure_review', false)
-  if (opts.subStatus) query = query.eq('sub_status', opts.subStatus)
-  if (opts.critical === true) query = query.eq('critical_flag', true)
-  else if (opts.critical === false) query = query.eq('critical_flag', false)
-  if (opts.hasLocation === true) query = query.not('latitude', 'is', null)
-  else if (opts.hasLocation === false) query = query.is('latitude', null)
-  if (opts.ownerId) query = query.eq('owner_user_id', opts.ownerId)
-  if (opts.sourceChannel) query = query.eq('source_channel', opts.sourceChannel)
-  if (opts.slaBreached === true) query = query.eq('sla_breached_flag', true)
-  else if (opts.slaBreached === false) query = query.eq('sla_breached_flag', false)
-
-  const nowIso = new Date().toISOString()
-
-  if (opts.slaFirstContactOverdue === true) {
-    query = query
-      .lt('sla_first_contact_due_at', nowIso)
-      .not('sla_first_contact_due_at', 'is', null)
-      .is('first_contacted_at', null)
-  }
-
-  if (opts.slaResolutionOverdue === true) {
-    query = query
-      .lt('sla_resolution_due_at', nowIso)
-      .not('sla_resolution_due_at', 'is', null)
-      .is('closed_at', null)
-      .neq('stage', 'closed')
-  }
-
-  if (opts.slaAtRisk === true) {
-    const { now, soon } = slaAtRiskWindow()
-    query = query
-      .eq('sla_breached_flag', false)
-      .neq('stage', 'closed')
-      .or(
-        `and(sla_first_contact_due_at.gte.${now},sla_first_contact_due_at.lte.${soon},first_contacted_at.is.null),and(sla_resolution_due_at.gte.${now},sla_resolution_due_at.lte.${soon},closed_at.is.null)`,
-      )
-  }
-
-  if (opts.keyword) {
-    const safe = opts.keyword.replace(/[%_]/g, '\\$&')
-    query = query.or(
-      `title.ilike.%${safe}%,original_issue_text.ilike.%${safe}%,ticket_number.ilike.%${safe}%`,
-    )
-  }
-
-  const ascending = opts.order === 'asc'
-  if (opts.sort === 'accepted_at') {
-    query = query.order('accepted_at', { ascending, nullsFirst: false })
-    query = query.order('created_at', { ascending: false })
-  } else {
-    query = query.order(opts.sort, { ascending })
-  }
-
-  query = query.range(opts.offset, opts.offset + opts.limit - 1)
-
-  const { data, error, count } = await query
-  if (error) {
-    throw new Error(error.message)
-  }
-
-  const total = count ?? 0
-  return {
-    tickets: (data ?? []) as Record<string, unknown>[],
-    pagination: buildTicketsV2Pagination(opts.offset, opts.limit, total),
-  }
-}
-
 export async function listTicketsV2(
   orgId: string,
   opts: TicketListV2Options,
 ): Promise<TicketListV2Result> {
-  if (isPostgresMode()) {
-    return listTicketsV2Pg(orgId, opts)
-  }
-  return listTicketsV2Supabase(orgId, opts)
+  return listTicketsV2Pg(orgId, opts)
 }
 
 export function ticketsV2FiltersEcho(opts: TicketListV2Options) {

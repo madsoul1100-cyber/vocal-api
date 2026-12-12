@@ -50,8 +50,8 @@ export async function resolveIssueCategoryId(
   const label = categoryLabel?.trim()
   if (!label) return null
 
-  const supabase = createDbClient()
-  const base = supabase
+  const dbClient = createDbClient()
+  const base = dbClient
     .from('issue_categories')
     .select('id, name')
     .or(`organization_id.eq.${organizationId},organization_id.is.null`)
@@ -85,10 +85,10 @@ export async function persistAiSuggestionAndApplyToTicket(args: {
   overrideCategory?: boolean
 }): Promise<{ suggestionInserted: boolean; fieldsApplied: string[] }> {
   const { ticketId, organizationId, result, overrideCategory = false } = args
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const fieldsApplied: string[] = []
 
-  const { error: insErr } = await supabase.from('ai_ticket_suggestions').insert({
+  const { error: insErr } = await dbClient.from('ai_ticket_suggestions').insert({
     ticket_id: ticketId,
     model_used: modelUsedForSuggestion(result),
     suggested_title: result.suggested_title,
@@ -106,7 +106,7 @@ export async function persistAiSuggestionAndApplyToTicket(args: {
     return { suggestionInserted: false, fieldsApplied }
   }
 
-  const { data: ticket } = await supabase
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('title, severity, category_id')
     .eq('id', ticketId)
@@ -137,7 +137,7 @@ export async function persistAiSuggestionAndApplyToTicket(args: {
   }
 
   if (fieldsApplied.length > 0) {
-    const { error: updErr } = await supabase.from('tickets').update(patch).eq('id', ticketId)
+    const { error: updErr } = await dbClient.from('tickets').update(patch).eq('id', ticketId)
     if (updErr) {
       console.error('[ticketIntakeAi] ticket update', updErr)
     } else if (patch.severity) {
@@ -155,8 +155,8 @@ export async function ensureTicketSeverityAtIntake(args: {
   ticketId: string
   severityHint?: string | null
 }): Promise<{ severity: Severity; applied: boolean }> {
-  const supabase = createDbClient()
-  const { data: ticket } = await supabase
+  const dbClient = createDbClient()
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('severity')
     .eq('id', args.ticketId)
@@ -170,7 +170,7 @@ export async function ensureTicketSeverityAtIntake(args: {
   const severity = fromHint ?? DEFAULT_TICKET_SEVERITY
   const now = new Date().toISOString()
 
-  const { error: updErr } = await supabase
+  const { error: updErr } = await dbClient
     .from('tickets')
     .update({ severity, updated_at: now })
     .eq('id', args.ticketId)

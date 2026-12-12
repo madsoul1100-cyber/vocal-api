@@ -57,7 +57,7 @@ export interface IncomingMessage {
 }
 
 export interface FlowContext {
-  supabase: DbClient
+  dbClient: DbClient
   organizationId: string
   conversationId: string
   citizenId: string
@@ -340,7 +340,7 @@ async function fileTicket(ctx: FlowContext) {
     ticketNumber: result.ticketNumber,
   })
 
-  await ctx.supabase
+  await ctx.dbClient
     .from('channel_conversations')
     .update({
       ticket_id: result.ticketId,
@@ -387,7 +387,7 @@ async function fileTicket(ctx: FlowContext) {
           }
         }),
       )
-      await ctx.supabase.from('ticket_attachments').insert(rows)
+      await ctx.dbClient.from('ticket_attachments').insert(rows)
       waLog('script.media', 'attachments saved', {
         ticketId: result.ticketId,
         count: rows.length,
@@ -429,7 +429,7 @@ async function fileTicket(ctx: FlowContext) {
 
 async function replyStatus(ctx: FlowContext, ticketNumber: string | null) {
   if (ticketNumber) {
-    const { data: t } = await ctx.supabase
+    const { data: t } = await ctx.dbClient
       .from('tickets')
       .select('ticket_number, stage, updated_at')
       .eq('organization_id', ctx.organizationId)
@@ -450,7 +450,7 @@ async function replyStatus(ctx: FlowContext, ticketNumber: string | null) {
     return
   }
 
-  const { data: recent } = await ctx.supabase
+  const { data: recent } = await ctx.dbClient
     .from('tickets')
     .select('ticket_number, stage, updated_at')
     .eq('organization_id', ctx.organizationId)
@@ -476,7 +476,7 @@ async function replyStatus(ctx: FlowContext, ticketNumber: string | null) {
 
 async function setStep(ctx: FlowContext, step: Step, draft: Draft) {
   const prev = ctx.currentStep
-  await ctx.supabase
+  await ctx.dbClient
     .from('channel_conversations')
     .update({
       current_step: step,

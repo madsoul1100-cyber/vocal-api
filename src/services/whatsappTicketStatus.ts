@@ -59,12 +59,12 @@ export function buildTicketPickerMessage(tickets: CitizenTicketRow[], lang: What
 }
 
 export async function fetchCitizenTickets(
-  supabase: DbClient,
+  dbClient: DbClient,
   organizationId: string,
   citizenId: string,
   limit = 5,
 ): Promise<CitizenTicketRow[]> {
-  const { data } = await supabase
+  const { data } = await dbClient
     .from('tickets')
     .select('ticket_number, stage, sub_status, updated_at, original_issue_text')
     .eq('organization_id', organizationId)
@@ -86,12 +86,12 @@ function formatStatusBody(t: CitizenTicketRow, lang: WhatsAppLang): string {
 
 export async function sendTicketStatus(
   channelUserId: string,
-  supabase: DbClient,
+  dbClient: DbClient,
   organizationId: string,
   ticketNumber: string,
   lang: WhatsAppLang,
 ): Promise<boolean> {
-  const { data: t } = await supabase
+  const { data: t } = await dbClient
     .from('tickets')
     .select('ticket_number, stage, sub_status, updated_at, original_issue_text')
     .eq('organization_id', organizationId)
@@ -109,7 +109,7 @@ export async function sendTicketStatus(
 }
 
 export interface OfferTicketStatusArgs {
-  supabase: DbClient
+  dbClient: DbClient
   organizationId: string
   citizenId: string
   channelUserId: string
@@ -124,7 +124,7 @@ export async function offerTicketStatusFlow(args: OfferTicketStatusArgs): Promis
   shownTicket: string | null
 }> {
   const {
-    supabase,
+    dbClient,
     organizationId,
     citizenId,
     channelUserId,
@@ -136,11 +136,11 @@ export async function offerTicketStatusFlow(args: OfferTicketStatusArgs): Promis
   const c = statusCopy(lang)
   const explicit = preferredTicket ?? lastTicketNumber ?? null
   if (explicit) {
-    const ok = await sendTicketStatus(channelUserId, supabase, organizationId, explicit, lang)
+    const ok = await sendTicketStatus(channelUserId, dbClient, organizationId, explicit, lang)
     return { pickerOptions: null, shownTicket: ok ? explicit : null }
   }
 
-  const tickets = await fetchCitizenTickets(supabase, organizationId, citizenId, 5)
+  const tickets = await fetchCitizenTickets(dbClient, organizationId, citizenId, 5)
 
   if (tickets.length === 0) {
     await sendWhatsAppMessage(channelUserId, c.noTickets)

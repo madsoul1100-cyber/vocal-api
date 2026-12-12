@@ -17,7 +17,7 @@
  *   ORG_ID=<org-uuid> npm run seed:territories
  *   ORG_ID=<org-uuid> npm run seed:territories -- data/territories/telangana.json
  *
- * Requires SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (or DATABASE_URL) in .env.local
+ * Requires DATABASE_URL in .env.local
  */
 import '../src/loadEnv.js'
 import fs from 'node:fs'
@@ -75,10 +75,10 @@ if (!Array.isArray(doc.territories) || !Array.isArray(doc.levels)) {
 }
 
 async function main() {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
   // 1. Verify the org exists.
-  const { data: org, error: orgErr } = await supabase
+  const { data: org, error: orgErr } = await dbClient
     .from('organizations')
     .select('id, name')
     .eq('id', ORG_ID)
@@ -91,7 +91,7 @@ async function main() {
   console.log(`  source: ${doc.source ?? seedPath}`)
 
   // 2. Ensure a territory_level_definition exists for every level in the seed.
-  const { data: existingLevels } = await supabase
+  const { data: existingLevels } = await dbClient
     .from('territory_level_definitions')
     .select('id, level_order, label')
     .eq('organization_id', ORG_ID)
@@ -103,7 +103,7 @@ async function main() {
 
   for (const lvl of doc.levels.sort((a, b) => a.order - b.order)) {
     if (levelIdByOrder.has(lvl.order)) continue
-    const { data: created, error } = await supabase
+    const { data: created, error } = await dbClient
       .from('territory_level_definitions')
       .insert({ organization_id: ORG_ID, level_order: lvl.order, label: lvl.label })
       .select('id')
@@ -118,7 +118,7 @@ async function main() {
 
   // 3. Load existing territories for this org, indexed by source_key, so the
   //    import is idempotent and we can resolve parent UUIDs.
-  const { data: existingTerritories } = await supabase
+  const { data: existingTerritories } = await dbClient
     .from('territories')
     .select('id, name, code, parent_territory_id, metadata_json')
     .eq('organization_id', ORG_ID)
@@ -160,7 +160,7 @@ async function main() {
 
     const existingId = idBySourceKey.get(node.key)
     if (existingId) {
-      const { error } = await supabase
+      const { error } = await dbClient
         .from('territories')
         .update({
           name: node.name,
@@ -180,7 +180,7 @@ async function main() {
       continue
     }
 
-    const { data: created, error } = await supabase
+    const { data: created, error } = await dbClient
       .from('territories')
       .insert({
         organization_id: ORG_ID,

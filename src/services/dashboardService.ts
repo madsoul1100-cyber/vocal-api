@@ -1,5 +1,4 @@
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import type { TicketStage } from '@/types/database.js'
 
 export const DASHBOARD_ROLES = ['super_admin', 'central_support', 'state_leader'] as const
@@ -112,11 +111,6 @@ function roundMinutes(value: number | null): number | null {
 }
 
 export async function getDashboardStats(orgId: string): Promise<DashboardStats> {
-  if (isPostgresMode()) return getDashboardStatsPg(orgId)
-  return getDashboardStatsSupabase(orgId)
-}
-
-async function getDashboardStatsPg(orgId: string): Promise<DashboardStats> {
   const base = 'organization_id = $1'
   const [
     triageRes,
@@ -231,149 +225,6 @@ async function getDashboardStatsPg(orgId: string): Promise<DashboardStats> {
     totalGroundWorkers: Number(groundWorkersRes.rows[0]?.c ?? 0),
     pendingOffers: Number(pendingOffersRes.rows[0]?.c ?? 0),
     recentRows: recentRes.rows,
-  })
-}
-
-async function getDashboardStatsSupabase(orgId: string): Promise<DashboardStats> {
-  const supabase = createDbClient()
-  const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString()
-  const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
-  const fourteenDaysAgo = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString()
-
-  const [
-    triageRes,
-    closureReviewRes,
-    criticalRes,
-    slaBreachRes,
-    stageRowsRes,
-    avgContactRes,
-    closedWeekRes,
-    closedPriorRes,
-    openOwnersRes,
-    groundWorkersRes,
-    pendingOffersRes,
-    recentRes,
-  ] = await Promise.all([
-    supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .eq('needs_triage', true),
-    supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .eq('needs_closure_review', true),
-    supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .eq('critical_flag', true)
-      .neq('stage', 'closed'),
-    supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .eq('sub_status', 'sla_breach_escalation_queue'),
-    supabase.from('tickets').select('stage').eq('organization_id', orgId),
-    supabase
-      .from('tickets')
-      .select('accepted_at, created_at')
-      .eq('organization_id', orgId)
-      .not('accepted_at', 'is', null)
-      .gte('accepted_at', thirtyDaysAgo)
-      .limit(5000),
-    supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .eq('stage', 'closed')
-      .gte('updated_at', sevenDaysAgo),
-    supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .eq('stage', 'closed')
-      .gte('updated_at', fourteenDaysAgo)
-      .lt('updated_at', sevenDaysAgo),
-    supabase
-      .from('tickets')
-      .select('owner_user_id')
-      .eq('organization_id', orgId)
-      .neq('stage', 'closed')
-      .not('owner_user_id', 'is', null),
-    supabase
-      .from('users')
-      .select('id, roles!inner(name)', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .eq('active', true)
-      .eq('roles.name', 'ground_worker'),
-    supabase
-      .from('ticket_assignments')
-      .select('id, tickets!inner(organization_id)', { count: 'exact', head: true })
-      .eq('status', 'offered')
-      .eq('is_current', true)
-      .eq('tickets.organization_id', orgId),
-    supabase
-      .from('tickets')
-      .select('id, ticket_number, title, stage, severity, created_at')
-      .eq('organization_id', orgId)
-      .order('created_at', { ascending: false })
-      .limit(6),
-  ])
-
-  const stageCountsMap: Record<string, number> = {}
-  for (const row of stageRowsRes.data ?? []) {
-    const stage = String(row.stage)
-    stageCountsMap[stage] = (stageCountsMap[stage] ?? 0) + 1
-  }
-  const stage_counts = buildStageCounts(
-    Object.entries(stageCountsMap).map(([stage, c]) => ({ stage, c })),
-  )
-
-  let avgMinutes: number | null = null
-  const contactRows = avgContactRes.data ?? []
-  if (contactRows.length > 0) {
-    let sum = 0
-    let n = 0
-    for (const row of contactRows) {
-      const accepted = row.accepted_at ? new Date(row.accepted_at as string).getTime() : NaN
-      const created = row.created_at ? new Date(row.created_at as string).getTime() : NaN
-      if (!Number.isNaN(accepted) && !Number.isNaN(created)) {
-        sum += (accepted - created) / 60_000
-        n++
-      }
-    }
-    avgMinutes = n > 0 ? roundMinutes(sum / n) : null
-  }
-
-  const ownerIds = new Set(
-    (openOwnersRes.data ?? []).map((r) => r.owner_user_id as string).filter(Boolean),
-  )
-
-  const closedThisWeek = closedWeekRes.count ?? 0
-  const closedPriorWeek = closedPriorRes.count ?? 0
-
-  return assembleDashboard(orgId, {
-    awaitingTriage: triageRes.count ?? 0,
-    pendingClosureReview: closureReviewRes.count ?? 0,
-    criticalOpen: criticalRes.count ?? 0,
-    slaBreaches: slaBreachRes.count ?? 0,
-    pipeline: pipelineFromStageCounts(stage_counts),
-    avgFirstContactMinutes: avgMinutes,
-    closedThisWeek,
-    closedWowPercent: wowPercent(closedThisWeek, closedPriorWeek),
-    activeWorkersWithOpen: ownerIds.size,
-    totalGroundWorkers: groundWorkersRes.count ?? 0,
-    pendingOffers: pendingOffersRes.count ?? 0,
-    recentRows: (recentRes.data ?? []) as Array<{
-      id: string
-      ticket_number: string
-      title: string | null
-      stage: TicketStage
-      severity: string | null
-      created_at: string
-    }>,
   })
 }
 

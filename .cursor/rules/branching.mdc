@@ -14,7 +14,7 @@ alwaysApply: true
 - No force-push, no history rewrite, no `--no-verify`.
 - **v2 only** for new work — citizens `/v2/public/*`; staff `/v2/*` and `/v2/bharosa/*`. No new v1 routes/clients. Migrate remaining v1 consumers before removing the `/v1` mount.
 - Staff auth: `src/routes/v2/auth.ts`. Directory catalogs: `/v2/directory/catalogs`.
-- Never migrate/seed/import/backfill without **Sumukha's OK**; never point `DATABASE_URL` / Supabase at a non-local DB from Claude; never call live Sarvam from agent sessions.
+- Never migrate/seed/import/backfill without **Sumukha's OK**; never point `DATABASE_URL` at a non-local DB from Claude; never call live Sarvam from agent sessions.
 - Never read `.env*` secrets in agent sessions.
 - Safe offline checks: `npm run typecheck` + `guide-unit-checks` + `electricity-unit-checks` (see `AGENTS.md`).
 - When routes/contracts/workflow change, update `AGENTS.md`, these rules, `README.md`, and `docs/` together.

@@ -99,10 +99,10 @@ function classifyLoginLookupError(message: string): {
 }
 
 export async function loginWithEmailPassword(email: string, password: string) {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const normalized = email.trim().toLowerCase()
 
-  const { data: user, error } = await supabase
+  const { data: user, error } = await dbClient
     .from('users')
     .select('*, roles(*), organizations(name)')
     .eq('email', normalized)
@@ -157,7 +157,7 @@ export async function loginWithEmailPassword(email: string, password: string) {
     role: roleName,
   })
 
-  await supabase
+  await dbClient
     .from('users')
     .update({ last_login_at: new Date().toISOString() })
     .eq('id', user.id)
@@ -173,8 +173,8 @@ export async function issueTokenForUser(user: Record<string, unknown>) {
     role: roleName,
   })
 
-  const supabase = createDbClient()
-  await supabase
+  const dbClient = createDbClient()
+  await dbClient
     .from('users')
     .update({ last_login_at: new Date().toISOString() })
     .eq('id', user.id)
@@ -187,9 +187,9 @@ export async function setPasswordForUser(userId: string, password: string) {
     return { ok: false as const, status: 400, error: 'password must be at least 8 characters' }
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const password_hash = await hashPassword(password)
-  const { data: user, error } = await supabase
+  const { data: user, error } = await dbClient
     .from('users')
     .update({ password_hash, updated_at: new Date().toISOString() })
     .eq('id', userId)

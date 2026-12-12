@@ -1,5 +1,5 @@
 import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import {
   createTicketAttachmentUploadUrl,
   isValidTicketAttachmentStoragePath,
@@ -103,8 +103,8 @@ export function parseAttachmentsListQuery(query: Record<string, unknown>): {
 }
 
 export async function ticketHasAttachments(ticketId: string): Promise<boolean> {
-  const supabase = createDbClient()
-  const { count, error } = await supabase
+  const dbClient = createDbClient()
+  const { count, error } = await dbClient
     .from('ticket_attachments')
     .select('id', { count: 'exact', head: true })
     .eq('ticket_id', ticketId)
@@ -117,8 +117,8 @@ export async function ticketHasAttachments(ticketId: string): Promise<boolean> {
 }
 
 export async function ticketHasNotes(ticketId: string): Promise<boolean> {
-  const supabase = createDbClient()
-  const { count, error } = await supabase
+  const dbClient = createDbClient()
+  const { count, error } = await dbClient
     .from('ticket_notes')
     .select('id', { count: 'exact', head: true })
     .eq('ticket_id', ticketId)
@@ -136,8 +136,8 @@ type TicketLookup =
   | { ok: false; error: string }
 
 async function assertTicketInOrg(ticketId: string, organizationId: string): Promise<TicketLookup> {
-  const supabase = createDbClient()
-  const { data, error } = await supabase
+  const dbClient = createDbClient()
+  const { data, error } = await dbClient
     .from('tickets')
     .select('id, citizen_identity_revealed_at')
     .eq('id', ticketId)
@@ -302,90 +302,6 @@ async function listTicketNotesAndAttachmentsPg(
   }
 }
 
-async function listTicketNotesAndAttachmentsSupabase(
-  ticketId: string,
-  limit: number,
-  offset: number,
-  can_preview_media: boolean,
-): Promise<
-  | {
-      notes: TicketNoteItem[]
-      attachments: TicketAttachmentItem[]
-      notesTotal: number
-      attachmentsTotal: number
-    }
-  | { error: string }
-> {
-  const supabase = createDbClient()
-
-  const notesQuery = supabase
-    .from('ticket_notes')
-    .select(
-      `
-      id, ticket_id, author_user_id, note_type, content, is_internal, created_at,
-      author:users!ticket_notes_author_user_id_fkey(full_name)
-    `,
-      { count: 'exact' },
-    )
-    .eq('ticket_id', ticketId)
-    .eq('soft_deleted', false)
-    .order('created_at', { ascending: false })
-    .range(offset, offset + limit - 1)
-
-  const attachmentsQuery = supabase
-    .from('ticket_attachments')
-    .select(
-      'id, ticket_id, file_name, storage_path, mime_type, file_size_bytes, attachment_type, created_at',
-      { count: 'exact' },
-    )
-    .eq('ticket_id', ticketId)
-    .order('created_at', { ascending: true })
-    .range(offset, offset + limit - 1)
-
-  const [notesRes, attachmentsRes] = await Promise.all([notesQuery, attachmentsQuery])
-
-  if (notesRes.error) return { error: notesRes.error.message }
-  if (attachmentsRes.error) return { error: attachmentsRes.error.message }
-
-  const paths = (attachmentsRes.data ?? []).map((r) => r.storage_path as string)
-  const signed = can_preview_media ? await signedUrlsFor(paths) : {}
-
-  const notes = (notesRes.data ?? []).map((r) =>
-    mapNoteRow({
-      id: r.id as string,
-      ticket_id: r.ticket_id as string,
-      author_user_id: r.author_user_id as string | null,
-      note_type: r.note_type as string,
-      content: r.content as string,
-      is_internal: r.is_internal as boolean,
-      created_at: r.created_at as string,
-      author: r.author as { full_name?: string } | null,
-    }),
-  )
-
-  const attachments = await mapAttachmentRows(
-    (attachmentsRes.data ?? []).map((r) => ({
-      id: r.id as string,
-      ticket_id: r.ticket_id as string,
-      file_name: r.file_name as string,
-      storage_path: r.storage_path as string,
-      mime_type: (r.mime_type as string | null) ?? null,
-      file_size_bytes: (r.file_size_bytes as number | null) ?? null,
-      attachment_type: (r.attachment_type as string | null) ?? null,
-      created_at: r.created_at as string,
-    })),
-    can_preview_media,
-    signed,
-  )
-
-  return {
-    notes,
-    attachments,
-    notesTotal: notesRes.count ?? 0,
-    attachmentsTotal: attachmentsRes.count ?? 0,
-  }
-}
-
 /** Notes + attachments for one ticket (monolith page.tsx parity). */
 export async function listTicketNotesAndAttachments(
   ticketId: string,
@@ -406,9 +322,7 @@ export async function listTicketNotesAndAttachments(
     ticket.citizen_identity_revealed_at as string | null,
   )
 
-  const listRes = isPostgresMode()
-    ? await listTicketNotesAndAttachmentsPg(ticketId, limit, offset, can_preview_media)
-    : await listTicketNotesAndAttachmentsSupabase(ticketId, limit, offset, can_preview_media)
+  const listRes = await listTicketNotesAndAttachmentsPg(ticketId, limit, offset, can_preview_media)
 
   if ('error' in listRes) return { error: listRes.error }
 
@@ -456,7 +370,7 @@ export async function createTicketNotesAndAttachments(
     return { error: ticketRes.error, status: ticketRes.error === 'Ticket not found' ? 404 : 500 }
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   let note: TicketNoteItem | null = null
   let attachment: TicketAttachmentItem | null = null
 
@@ -464,63 +378,29 @@ export async function createTicketNotesAndAttachments(
     const noteType = parseNoteType(input.note_type)
     const isInternal = input.is_internal !== false
 
-    if (isPostgresMode()) {
-      const ins = await dbQuery<{
-        id: string
-        ticket_id: string
-        author_user_id: string | null
-        note_type: string
-        content: string
-        is_internal: boolean
-        created_at: string
-        author_full_name: string | null
-      }>(
-        `INSERT INTO ticket_notes (ticket_id, author_user_id, note_type, content, is_internal)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id, ticket_id, author_user_id, note_type, content, is_internal, created_at,
-           (SELECT full_name FROM users WHERE id = $2) AS author_full_name`,
-        [ticketId, userId, noteType, content, isInternal],
-      )
-      const row = ins.rows[0]
-      if (!row) {
-        return { error: 'Note insert failed', status: 500 }
-      }
-      note = mapNoteRow(row)
-    } else {
-      const { data: row, error: noteErr } = await supabase
-        .from('ticket_notes')
-        .insert({
-          ticket_id: ticketId,
-          author_user_id: userId,
-          note_type: noteType,
-          content,
-          is_internal: isInternal,
-        })
-        .select(
-          `
-          id, ticket_id, author_user_id, note_type, content, is_internal, created_at,
-          author:users!ticket_notes_author_user_id_fkey(full_name)
-        `,
-        )
-        .single()
-
-      if (noteErr || !row) {
-        return { error: noteErr?.message ?? 'Note insert failed', status: 500 }
-      }
-
-      note = mapNoteRow({
-        id: row.id as string,
-        ticket_id: row.ticket_id as string,
-        author_user_id: row.author_user_id as string | null,
-        note_type: row.note_type as string,
-        content: row.content as string,
-        is_internal: row.is_internal as boolean,
-        created_at: row.created_at as string,
-        author: row.author as { full_name?: string } | null,
-      })
+    const ins = await dbQuery<{
+      id: string
+      ticket_id: string
+      author_user_id: string | null
+      note_type: string
+      content: string
+      is_internal: boolean
+      created_at: string
+      author_full_name: string | null
+    }>(
+      `INSERT INTO ticket_notes (ticket_id, author_user_id, note_type, content, is_internal)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING id, ticket_id, author_user_id, note_type, content, is_internal, created_at,
+         (SELECT full_name FROM users WHERE id = $2) AS author_full_name`,
+      [ticketId, userId, noteType, content, isInternal],
+    )
+    const row = ins.rows[0]
+    if (!row) {
+      return { error: 'Note insert failed', status: 500 }
     }
+    note = mapNoteRow(row)
 
-    await supabase.from('audit_logs').insert({
+    await dbClient.from('audit_logs').insert({
       organization_id: organizationId,
       event_type: 'ticket_note_added',
       entity_type: 'ticket',
@@ -550,7 +430,7 @@ export async function createTicketNotesAndAttachments(
       return { error: 'Upload to storage failed', status: 500 }
     }
 
-    const { data: row, error: insErr } = await supabase
+    const { data: row, error: insErr } = await dbClient
       .from('ticket_attachments')
       .insert({
         ticket_id: ticketId,
@@ -589,7 +469,7 @@ export async function createTicketNotesAndAttachments(
   return { note, attachment }
 }
 
-/** Stream bytes for GET .../attachments/:attachmentId/media (local/S3/Supabase). */
+/** Stream bytes for GET .../attachments/:attachmentId/media (local/S3). */
 export async function streamTicketAttachmentMedia(
   ticketId: string,
   attachmentId: string,
@@ -616,8 +496,8 @@ export async function streamTicketAttachmentMedia(
     return { ok: false, error: 'Forbidden', status: 403 }
   }
 
-  const supabase = createDbClient()
-  const { data: row, error } = await supabase
+  const dbClient = createDbClient()
+  const { data: row, error } = await dbClient
     .from('ticket_attachments')
     .select('id, ticket_id, file_name, storage_path, mime_type')
     .eq('id', attachmentId)
@@ -742,7 +622,7 @@ export async function completeTicketAttachmentUpload(
     return { error: 'File not found in storage — upload may have failed or expired', status: 400 }
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   let note: TicketNoteItem | null = null
   let attachment: TicketAttachmentItem | null = null
 
@@ -761,7 +641,7 @@ export async function completeTicketAttachmentUpload(
   }
 
   const attType = attachmentTypeFromMime(mime_type)
-  const { data: row, error: insErr } = await supabase
+  const { data: row, error: insErr } = await dbClient
     .from('ticket_attachments')
     .insert({
       ticket_id: ticketId,
@@ -809,73 +689,28 @@ async function insertTicketNote(args: {
 }): Promise<{ note: TicketNoteItem } | { error: string; status: number }> {
   const noteType = parseNoteType(args.note_type)
   const isInternal = args.is_internal !== false
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  if (isPostgresMode()) {
-    const ins = await dbQuery<{
-      id: string
-      ticket_id: string
-      author_user_id: string | null
-      note_type: string
-      content: string
-      is_internal: boolean
-      created_at: string
-      author_full_name: string | null
-    }>(
-      `INSERT INTO ticket_notes (ticket_id, author_user_id, note_type, content, is_internal)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, ticket_id, author_user_id, note_type, content, is_internal, created_at,
-         (SELECT full_name FROM users WHERE id = $2) AS author_full_name`,
-      [args.ticketId, args.userId, noteType, args.content, isInternal],
-    )
-    const row = ins.rows[0]
-    if (!row) return { error: 'Note insert failed', status: 500 }
-    const note = mapNoteRow(row)
-    await supabase.from('audit_logs').insert({
-      organization_id: args.organizationId,
-      event_type: 'ticket_note_added',
-      entity_type: 'ticket',
-      entity_id: args.ticketId,
-      actor_type: 'user',
-      actor_user_id: args.userId,
-      new_value_json: { note_id: note.id, note_type: noteType, is_internal: isInternal },
-    })
-    return { note }
-  }
-
-  const { data: row, error: noteErr } = await supabase
-    .from('ticket_notes')
-    .insert({
-      ticket_id: args.ticketId,
-      author_user_id: args.userId,
-      note_type: noteType,
-      content: args.content,
-      is_internal: isInternal,
-    })
-    .select(
-      `
-      id, ticket_id, author_user_id, note_type, content, is_internal, created_at,
-      author:users!ticket_notes_author_user_id_fkey(full_name)
-    `,
-    )
-    .single()
-
-  if (noteErr || !row) {
-    return { error: noteErr?.message ?? 'Note insert failed', status: 500 }
-  }
-
-  const note = mapNoteRow({
-    id: row.id as string,
-    ticket_id: row.ticket_id as string,
-    author_user_id: row.author_user_id as string | null,
-    note_type: row.note_type as string,
-    content: row.content as string,
-    is_internal: row.is_internal as boolean,
-    created_at: row.created_at as string,
-    author: row.author as { full_name?: string } | null,
-  })
-
-  await supabase.from('audit_logs').insert({
+  const ins = await dbQuery<{
+    id: string
+    ticket_id: string
+    author_user_id: string | null
+    note_type: string
+    content: string
+    is_internal: boolean
+    created_at: string
+    author_full_name: string | null
+  }>(
+    `INSERT INTO ticket_notes (ticket_id, author_user_id, note_type, content, is_internal)
+     VALUES ($1, $2, $3, $4, $5)
+     RETURNING id, ticket_id, author_user_id, note_type, content, is_internal, created_at,
+       (SELECT full_name FROM users WHERE id = $2) AS author_full_name`,
+    [args.ticketId, args.userId, noteType, args.content, isInternal],
+  )
+  const row = ins.rows[0]
+  if (!row) return { error: 'Note insert failed', status: 500 }
+  const note = mapNoteRow(row)
+  await dbClient.from('audit_logs').insert({
     organization_id: args.organizationId,
     event_type: 'ticket_note_added',
     entity_type: 'ticket',
@@ -884,7 +719,6 @@ async function insertTicketNote(args: {
     actor_user_id: args.userId,
     new_value_json: { note_id: note.id, note_type: noteType, is_internal: isInternal },
   })
-
   return { note }
 }
 

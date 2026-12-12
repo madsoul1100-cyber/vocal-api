@@ -4,7 +4,7 @@
  * Usage:
  *   npm run seed:directory-categories
  *
- * Requires SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY (or DATABASE_URL) and ORG_ID in .env.local
+ * Requires DATABASE_URL and ORG_ID in .env.local
  */
 import '../src/loadEnv.js'
 import { createDbClient } from '../src/lib/dbClient.js'
@@ -89,9 +89,9 @@ export function inferDirectoryCategories(c: ContactRow): string[] {
 }
 
 async function main() {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: contacts, error: listErr } = await supabase
+  const { data: contacts, error: listErr } = await dbClient
     .from('directory_contacts')
     .select('id, contact_name, organization_name, role_designation, availability_notes, internal_notes')
     .eq('organization_id', ORG_ID)
@@ -105,7 +105,7 @@ async function main() {
 
   const contactIds = contacts.map((c) => c.id as string)
 
-  const { error: delErr } = await supabase
+  const { error: delErr } = await dbClient
     .from('directory_contact_tags')
     .delete()
     .eq('tag_type', 'category')
@@ -128,7 +128,7 @@ async function main() {
     console.log(`  ${contact.contact_name.slice(0, 50)} → ${categories.join(', ')}`)
   }
 
-  const { error: insErr } = await supabase.from('directory_contact_tags').insert(rows)
+  const { error: insErr } = await dbClient.from('directory_contact_tags').insert(rows)
   if (insErr) {
     console.error('Insert failed:', insErr.message)
     process.exit(1)

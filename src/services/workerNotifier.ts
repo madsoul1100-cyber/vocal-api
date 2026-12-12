@@ -40,8 +40,8 @@ function updateKeyboard(ticketId: string): InlineKeyboardMarkup {
 // ── Resolve a worker's Telegram chat_id ───────────────────────────────────
 
 async function getWorkerChatId(workerId: string): Promise<number | null> {
-  const supabase = createDbClient()
-  const { data } = await supabase
+  const dbClient = createDbClient()
+  const { data } = await dbClient
     .from('users')
     .select('metadata_json')
     .eq('id', workerId)
@@ -58,9 +58,9 @@ export async function linkWorkerTelegram(
   chatId: number,
 ): Promise<{ ok: boolean; reason?: string }> {
   try {
-    const supabase = createDbClient()
+    const dbClient = createDbClient()
 
-    const { data: user } = await supabase
+    const { data: user } = await dbClient
       .from('users')
       .select('id, full_name, role_id, metadata_json')
       .eq('id', workerId)
@@ -69,7 +69,7 @@ export async function linkWorkerTelegram(
     if (!user) return { ok: false, reason: 'user_not_found' }
 
     const meta = (user.metadata_json as Record<string, unknown> | null) ?? {}
-    await supabase
+    await dbClient
       .from('users')
       .update({ metadata_json: { ...meta, telegram_chat_id: chatId } })
       .eq('id', workerId)
@@ -94,15 +94,15 @@ export async function notifyWorkerOfAssignment(
     const chatId = await getWorkerChatId(workerId)
     if (!chatId) return
 
-    const supabase = createDbClient()
-    const { data: ticket } = await supabase
+    const dbClient = createDbClient()
+    const { data: ticket } = await dbClient
       .from('tickets')
       .select('ticket_number, original_issue_text, location_text, severity, expires_at')
       .eq('id', ticketId)
       .single()
     if (!ticket) return
 
-    const { data: assignment } = await supabase
+    const { data: assignment } = await dbClient
       .from('ticket_assignments')
       .select('expires_at')
       .eq('ticket_id', ticketId)
@@ -152,8 +152,8 @@ export async function notifyWorkerOfDirectAssignment(
     const chatId = await getWorkerChatId(workerId)
     if (!chatId) return
 
-    const supabase = createDbClient()
-    const { data: ticket } = await supabase
+    const dbClient = createDbClient()
+    const { data: ticket } = await dbClient
       .from('tickets')
       .select('ticket_number, original_issue_text, location_text, severity')
       .eq('id', ticketId)
@@ -214,10 +214,10 @@ export async function sendWorkerDailyReminders(organizationId: string): Promise<
   let skipped = 0
 
   try {
-    const supabase = createDbClient()
+    const dbClient = createDbClient()
 
     // All active ground workers in this org.
-    const { data: workers } = await supabase
+    const { data: workers } = await dbClient
       .from('users')
       .select('id, full_name, metadata_json, roles!inner(name)')
       .eq('organization_id', organizationId)
@@ -230,7 +230,7 @@ export async function sendWorkerDailyReminders(organizationId: string): Promise<
       if (!chatId) { skipped++; continue }
 
       // Active (non-closed) tickets assigned to this worker.
-      const { data: tickets } = await supabase
+      const { data: tickets } = await dbClient
         .from('tickets')
         .select('ticket_number, original_issue_text, sub_status, severity')
         .eq('owner_user_id', worker.id)
@@ -267,12 +267,12 @@ export async function workerAcceptViaBot(
   chatId: number,
 ): Promise<void> {
   try {
-    const supabase = createDbClient()
+    const dbClient = createDbClient()
 
     // Look up worker by chat_id in metadata_json.
-    // Supabase doesn't support JSON path filtering on all plans, so we fetch all
+    // JSON path filtering is not supported by the query client, so we fetch all
     // ground workers and filter in JS. Acceptable given small worker set.
-    const { data: workers } = await supabase
+    const { data: workers } = await dbClient
       .from('users')
       .select('id, full_name, organization_id, metadata_json')
       .eq('active', true)
@@ -286,7 +286,7 @@ export async function workerAcceptViaBot(
       return
     }
 
-    const { data: assignment } = await supabase
+    const { data: assignment } = await dbClient
       .from('ticket_assignments')
       .select('id, status, expires_at')
       .eq('ticket_id', ticketId)
@@ -306,15 +306,15 @@ export async function workerAcceptViaBot(
     const now = new Date().toISOString()
 
     // Accept: mirror what /api/tickets/accept does, but without Clerk auth.
-    await supabase.from('ticket_assignments').update({ status: 'accepted', responded_at: now }).eq('id', assignment.id)
+    await dbClient.from('ticket_assignments').update({ status: 'accepted', responded_at: now }).eq('id', assignment.id)
 
-    const { data: ticket } = await supabase
+    const { data: ticket } = await dbClient
       .from('tickets')
       .select('id, organization_id, stage, sub_status, anonymous_flag, citizen_id')
       .eq('id', ticketId).single()
 
     if (ticket) {
-      const { data: settings } = await supabase
+      const { data: settings } = await dbClient
         .from('organization_settings')
         .select('first_contact_sla_hours, resolution_plan_sla_hours')
         .eq('organization_id', ticket.organization_id)
@@ -322,7 +322,7 @@ export async function workerAcceptViaBot(
       const fc  = settings?.first_contact_sla_hours ?? 1
       const res = settings?.resolution_plan_sla_hours ?? 24
 
-      await supabase.from('tickets').update({
+      await dbClient.from('tickets').update({
         stage: 'in_progress',
         sub_status: 'accepted_by_worker',
         accepted_at: now,
@@ -334,7 +334,7 @@ export async function workerAcceptViaBot(
         updated_at: now,
       }).eq('id', ticketId)
 
-      await supabase.from('ticket_stage_history').insert({
+      await dbClient.from('ticket_stage_history').insert({
         ticket_id: ticketId,
         from_stage: ticket.stage,
         to_stage: 'in_progress',
@@ -345,7 +345,7 @@ export async function workerAcceptViaBot(
         system_action: false,
       })
 
-      await supabase.from('audit_logs').insert({
+      await dbClient.from('audit_logs').insert({
         organization_id: ticket.organization_id,
         event_type: 'ticket_accepted',
         entity_type: 'ticket',
@@ -366,13 +366,13 @@ export async function workerAcceptViaBot(
       }).catch(() => {})
     }
 
-    const { data: t } = await supabase
+    const { data: t } = await dbClient
       .from('tickets').select('ticket_number, citizen_id').eq('id', ticketId).single()
 
     // Fetch citizen phone so the worker can contact them directly
     let citizenPhone: string | null = null
     if (t?.citizen_id) {
-      const { data: identity } = await supabase
+      const { data: identity } = await dbClient
         .from('citizen_channel_identities')
         .select('phone')
         .eq('citizen_id', t.citizen_id)
@@ -398,9 +398,9 @@ export async function workerRejectViaBot(
   chatId: number,
 ): Promise<void> {
   try {
-    const supabase = createDbClient()
+    const dbClient = createDbClient()
 
-    const { data: workers } = await supabase
+    const { data: workers } = await dbClient
       .from('users')
       .select('id, organization_id, metadata_json')
       .eq('active', true)
@@ -415,13 +415,13 @@ export async function workerRejectViaBot(
     }
 
     const now = new Date().toISOString()
-    await supabase.from('ticket_assignments').update({
+    await dbClient.from('ticket_assignments').update({
       status: 'rejected',
       responded_at: now,
       is_current: false,
     }).eq('ticket_id', ticketId).eq('worker_user_id', worker.id).eq('is_current', true)
 
-    await supabase.from('audit_logs').insert({
+    await dbClient.from('audit_logs').insert({
       organization_id: worker.organization_id,
       event_type: 'ticket_rejected_by_worker',
       entity_type: 'ticket',

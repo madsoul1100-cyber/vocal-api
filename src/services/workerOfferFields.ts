@@ -2,8 +2,7 @@
  * Shared fields for worker assignment offers (current-offer + offered bucket).
  */
 
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 
 export type WorkerOfferCategorySource = 'confirmed' | 'ai_suggestion'
 
@@ -27,34 +26,17 @@ export async function loadAiSuggestedCategoryLabels(
   const map = new Map<string, string>()
   if (ticketIds.length === 0) return map
 
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ ticket_id: string; suggested_category: string }>(
-      `SELECT DISTINCT ON (ticket_id) ticket_id, suggested_category
-       FROM ai_ticket_suggestions
-       WHERE ticket_id = ANY($1::uuid[])
-         AND suggested_category IS NOT NULL
-         AND trim(suggested_category) <> ''
-       ORDER BY ticket_id, created_at DESC`,
-      [ticketIds],
-    )
-    for (const row of res.rows) {
-      map.set(row.ticket_id, row.suggested_category.trim())
-    }
-    return map
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('ai_ticket_suggestions')
-    .select('ticket_id, suggested_category, created_at')
-    .in('ticket_id', ticketIds)
-    .not('suggested_category', 'is', null)
-    .order('created_at', { ascending: false })
-
-  for (const row of data ?? []) {
-    const tid = row.ticket_id as string
-    const label = String(row.suggested_category ?? '').trim()
-    if (label && !map.has(tid)) map.set(tid, label)
+  const res = await dbQuery<{ ticket_id: string; suggested_category: string }>(
+    `SELECT DISTINCT ON (ticket_id) ticket_id, suggested_category
+     FROM ai_ticket_suggestions
+     WHERE ticket_id = ANY($1::uuid[])
+       AND suggested_category IS NOT NULL
+       AND trim(suggested_category) <> ''
+     ORDER BY ticket_id, created_at DESC`,
+    [ticketIds],
+  )
+  for (const row of res.rows) {
+    map.set(row.ticket_id, row.suggested_category.trim())
   }
   return map
 }

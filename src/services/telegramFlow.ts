@@ -74,7 +74,7 @@ export interface IncomingMessage {
 }
 
 export interface FlowContext {
-  supabase: DbClient
+  dbClient: DbClient
   organizationId: string
   conversationId: string
   citizenId: string
@@ -341,7 +341,7 @@ async function fileTicket(ctx: FlowContext) {
   }
 
   // Link conversation to ticket, transition to follow_up.
-  await ctx.supabase
+  await ctx.dbClient
     .from('channel_conversations')
     .update({
       ticket_id: result.ticketId,
@@ -358,7 +358,7 @@ async function fileTicket(ctx: FlowContext) {
   await sendTelegramMessage(ctx.msg.chat_id, BOT.filed(result.ticketNumber), { reply_markup: KB.postTicket() })
 
   // Persist media as ticket_attachments. For each media entry we try to
-  // download from Telegram and upload to our Supabase Storage bucket
+  // download from Telegram and upload to our S3 bucket
   // (E1). If the download/upload fails, we still record the row with the
   // legacy `telegram:<file_id>` pointer so the audit trail isn't lost.
   //
@@ -412,7 +412,7 @@ async function fileTicket(ctx: FlowContext) {
       )
       const okCount = rows.filter(r => r._ok).length
       const dbRows = rows.map(({ _ok: _, ...rest }) => rest)
-      const { error: insErr } = await ctx.supabase.from('ticket_attachments').insert(dbRows)
+      const { error: insErr } = await ctx.dbClient.from('ticket_attachments').insert(dbRows)
       console.error(`[telegramFlow] EXIT media upload block in ${Date.now() - tStart}ms total: ${okCount}/${rows.length} stored to bucket${insErr ? ` (db insert error: ${insErr.message})` : ''}`)
     } catch (err) {
       console.error('[telegramFlow] media upload OUTER THREW — continuing without attachments:', err instanceof Error ? err.message : String(err))
@@ -447,7 +447,7 @@ async function fileTicket(ctx: FlowContext) {
 
 async function replyStatus(ctx: FlowContext, ticketNumber: string | null) {
   if (ticketNumber) {
-    const { data: t } = await ctx.supabase
+    const { data: t } = await ctx.dbClient
       .from('tickets')
       .select('ticket_number, stage, updated_at')
       .eq('organization_id', ctx.organizationId)
@@ -468,7 +468,7 @@ async function replyStatus(ctx: FlowContext, ticketNumber: string | null) {
   }
 
   // No ticket number — use most recent ticket for this citizen.
-  const { data: recent } = await ctx.supabase
+  const { data: recent } = await ctx.dbClient
     .from('tickets')
     .select('ticket_number, stage, updated_at')
     .eq('organization_id', ctx.organizationId)
@@ -495,7 +495,7 @@ async function replyStatus(ctx: FlowContext, ticketNumber: string | null) {
 // State mutation helpers
 // ============================================================================
 async function setStep(ctx: FlowContext, step: Step, draft: Draft) {
-  await ctx.supabase
+  await ctx.dbClient
     .from('channel_conversations')
     .update({
       current_step: step,

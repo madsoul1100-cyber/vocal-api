@@ -24,9 +24,9 @@ async function main() {
     process.exit(1)
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: ticket, error: ticketErr } = await supabase
+  const { data: ticket, error: ticketErr } = await dbClient
     .from('tickets')
     .select('id, ticket_number, original_issue_text, normalized_summary')
     .eq('id', ticketId)
@@ -46,7 +46,7 @@ async function main() {
     process.exit(1)
   }
 
-  const { data: existing } = await supabase
+  const { data: existing } = await dbClient
     .from('ai_ticket_suggestions')
     .select('id, status, confirmed, created_at')
     .eq('ticket_id', ticketId)
@@ -63,7 +63,7 @@ async function main() {
 
   if (force && existing) {
     const now = new Date().toISOString()
-    await supabase
+    await dbClient
       .from('ai_ticket_suggestions')
       .update({ confirmed: true, confirmed_at: now })
       .eq('ticket_id', ticketId)
@@ -79,7 +79,7 @@ async function main() {
     process.exit(1)
   }
 
-  const { data: row, error: insertErr } = await supabase
+  const { data: row, error: insertErr } = await dbClient
     .from('ai_ticket_suggestions')
     .insert({
       ticket_id: ticketId,

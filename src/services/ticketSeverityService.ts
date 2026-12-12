@@ -38,8 +38,8 @@ export async function updateTicketSeverity(
     }
   }
 
-  const supabase = createDbClient()
-  const { data: ticket, error: ticketErr } = await supabase
+  const dbClient = createDbClient()
+  const { data: ticket, error: ticketErr } = await dbClient
     .from('tickets')
     .select('id, organization_id, severity, critical_flag, stage, sub_status')
     .eq('id', ticketId)
@@ -52,7 +52,7 @@ export async function updateTicketSeverity(
 
   const previousSeverity = (ticket.severity as string | null) ?? null
   if (previousSeverity === severity) {
-    const { data: unchanged } = await supabase.from('tickets').select('*').eq('id', ticketId).single()
+    const { data: unchanged } = await dbClient.from('tickets').select('*').eq('id', ticketId).single()
     return {
       ok: true,
       ticket: stripTicketAiMirrorFields((unchanged ?? ticket) as Record<string, unknown>),
@@ -71,7 +71,7 @@ export async function updateTicketSeverity(
     patch.critical_flag = false
   }
 
-  const { error: updateErr } = await supabase.from('tickets').update(patch).eq('id', ticketId)
+  const { error: updateErr } = await dbClient.from('tickets').update(patch).eq('id', ticketId)
   if (updateErr) {
     console.error('[updateTicketSeverity]', updateErr)
     return { ok: false, status: 500, error: updateErr.message }
@@ -81,7 +81,7 @@ export async function updateTicketSeverity(
     await applyCriticalSeveritySideEffects(ticketId, severity).catch(() => {})
   }
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'ticket_severity_changed',
     entity_type: 'ticket',
@@ -92,7 +92,7 @@ export async function updateTicketSeverity(
     new_value_json: { severity },
   })
 
-  const { data: updated } = await supabase.from('tickets').select('*').eq('id', ticketId).single()
+  const { data: updated } = await dbClient.from('tickets').select('*').eq('id', ticketId).single()
   return {
     ok: true,
     ticket: stripTicketAiMirrorFields((updated ?? { ...ticket, ...patch }) as Record<string, unknown>),

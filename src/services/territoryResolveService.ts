@@ -237,8 +237,8 @@ export async function resolveAndApplyTicketTerritory(args: {
   longitude?: number | null
   force?: boolean
 }): Promise<TerritoryMatchResult & { applied: boolean }> {
-  const supabase = createDbClient()
-  const { data: ticket } = await supabase
+  const dbClient = createDbClient()
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('territory_id, location_text, original_issue_text, latitude, longitude')
     .eq('id', args.ticketId)
@@ -278,7 +278,7 @@ export async function resolveAndApplyTicketTerritory(args: {
     return { ...match, applied: false }
   }
 
-  const { error } = await supabase
+  const { error } = await dbClient
     .from('tickets')
     .update({ territory_id: match.territoryId })
     .eq('id', args.ticketId)

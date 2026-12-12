@@ -7,8 +7,7 @@
  * - **pending**: open tickets currently owned by worker (snapshot), territory scoped only.
  */
 
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import {
   buildDashboardWebMeta,
   buildDashboardWebTerritorySqlClause,
@@ -164,110 +163,6 @@ function ticketMatchesTerritory(
   return territoryIds.includes(territoryId)
 }
 
-async function loadLeaderboardSupabase(
-  orgId: string,
-  resolved: ResolvedDashboardWebFilters,
-  metric: WorkerLeaderboardMetric,
-): Promise<WorkerLeaderboardEntry[]> {
-  const { dateRange } = resolved
-  const supabase = createDbClient()
-
-  const { data: workers } = await supabase
-    .from('users')
-    .select('id, full_name, image_url, roles!inner(name)')
-    .eq('organization_id', orgId)
-    .eq('active', true)
-    .eq('roles.name', 'ground_worker')
-
-  const { data: periodTickets } = await supabase
-    .from('tickets')
-    .select('id, owner_user_id, stage, closed_at, territory_id, created_at')
-    .eq('organization_id', orgId)
-    .gte('created_at', dateRange.createdFrom.toISOString())
-    .lte('created_at', dateRange.createdTo.toISOString())
-
-  const scopedTicketIds = new Set(
-    (periodTickets ?? [])
-      .filter((t) => ticketMatchesTerritory(t.territory_id as string | null, resolved))
-      .map((t) => t.id as string),
-  )
-
-  const { data: assignments } = await supabase
-    .from('ticket_assignments')
-    .select('ticket_id, worker_user_id, status, responded_at, offered_at')
-    .in('status', ['accepted', 'force_assigned'])
-
-  const assignedByWorker = new Map<string, Set<string>>()
-  for (const row of assignments ?? []) {
-    if (!scopedTicketIds.has(row.ticket_id as string)) continue
-    const at = (row.responded_at ?? row.offered_at) as string | null
-    if (!at) continue
-    const ts = new Date(at).getTime()
-    if (ts < dateRange.createdFrom.getTime() || ts > dateRange.createdTo.getTime()) continue
-    const wid = row.worker_user_id as string
-    if (!assignedByWorker.has(wid)) assignedByWorker.set(wid, new Set())
-    assignedByWorker.get(wid)!.add(row.ticket_id as string)
-  }
-
-  const resolvedByWorker = new Map<string, number>()
-  for (const t of periodTickets ?? []) {
-    if (!scopedTicketIds.has(t.id as string)) continue
-    if (t.stage !== 'closed' || !t.owner_user_id || !t.closed_at) continue
-    const closedAt = new Date(t.closed_at as string).getTime()
-    if (closedAt < dateRange.createdFrom.getTime() || closedAt > dateRange.createdTo.getTime()) {
-      continue
-    }
-    const wid = t.owner_user_id as string
-    resolvedByWorker.set(wid, (resolvedByWorker.get(wid) ?? 0) + 1)
-  }
-
-  const { data: openTickets } = await supabase
-    .from('tickets')
-    .select('owner_user_id, territory_id, stage')
-    .eq('organization_id', orgId)
-    .neq('stage', 'closed')
-    .not('owner_user_id', 'is', null)
-
-  const pendingByWorker = new Map<string, number>()
-  for (const t of openTickets ?? []) {
-    if (!ticketMatchesTerritory(t.territory_id as string | null, resolved)) continue
-    const wid = t.owner_user_id as string
-    pendingByWorker.set(wid, (pendingByWorker.get(wid) ?? 0) + 1)
-  }
-
-  const entries: WorkerLeaderboardEntry[] = (workers ?? []).map((w) => {
-    const id = w.id as string
-    return {
-      worker_id: id,
-      name: w.full_name as string,
-      avatar_url: (w.image_url as string | null) ?? null,
-      assigned: assignedByWorker.get(id)?.size ?? 0,
-      resolved: resolvedByWorker.get(id) ?? 0,
-      pending: pendingByWorker.get(id) ?? 0,
-    }
-  }).filter((e) => e.assigned > 0 || e.resolved > 0 || e.pending > 0)
-
-  entries.sort((a, b) => {
-    if (metric === 'assigned') {
-      return b.assigned - a.assigned || b.resolved - a.resolved || a.pending - b.pending
-    }
-    if (metric === 'resolved') {
-      return b.resolved - a.resolved || b.assigned - a.assigned || a.pending - b.pending
-    }
-    if (metric === 'pending') {
-      return b.pending - a.pending || b.resolved - a.resolved || b.assigned - a.assigned
-    }
-    return (
-      b.resolved - a.resolved ||
-      b.assigned - a.assigned ||
-      a.pending - b.pending ||
-      a.name.localeCompare(b.name)
-    )
-  })
-
-  return entries.slice(0, resolved.segmentLimit)
-}
-
 async function enrichLeaderboardAvatars(
   entries: WorkerLeaderboardEntry[],
 ): Promise<WorkerLeaderboardEntry[]> {
@@ -296,9 +191,7 @@ export async function getWorkerLeaderboard(
   resolved: ResolvedDashboardWebFilters,
   metric: WorkerLeaderboardMetric,
 ): Promise<WorkerLeaderboardResponse> {
-  const rawEntries = isPostgresMode()
-    ? await loadLeaderboardPg(orgId, resolved, metric)
-    : await loadLeaderboardSupabase(orgId, resolved, metric)
+  const rawEntries = await loadLeaderboardPg(orgId, resolved, metric)
 
   const entries = await enrichLeaderboardAvatars(rawEntries)
 

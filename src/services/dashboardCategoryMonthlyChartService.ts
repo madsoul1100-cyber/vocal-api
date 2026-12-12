@@ -3,8 +3,7 @@
  * Territory scoped only; ignores dashboard date picker (uses fixed month window).
  */
 
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import {
   buildDashboardWebTerritoryMeta,
   buildDashboardWebTerritorySqlClause,
@@ -207,89 +206,12 @@ async function aggregateMonthlyCategoryCountsPg(
   }))
 }
 
-async function aggregateMonthlyCategoryCountsSupabase(
-  orgId: string,
-  resolved: ResolvedDashboardWebTerritoryFilters,
-  windows: MonthWindow[],
-): Promise<RawMonthlyCategoryRow[]> {
-  if (resolved.territoryIds.length === 0 && !resolved.includeNullTerritory) {
-    return []
-  }
-
-  const supabase = createDbClient()
-  const { data: categories } = await supabase
-    .from('issue_categories')
-    .select('id, name, level, parent_id')
-
-  const catById = new Map(
-    (categories ?? []).map((c) => [
-      c.id as string,
-      c as { id: string; name: string; level: number; parent_id: string | null },
-    ]),
-  )
-
-  function topLevelCategoryId(ticket: {
-    category_id: string | null
-    subcategory_id: string | null
-  }): { id: string | null; name: string | null } {
-    const cat = ticket.category_id ? catById.get(ticket.category_id) : null
-    const sub = ticket.subcategory_id ? catById.get(ticket.subcategory_id) : null
-    let topId: string | null = null
-    if (cat) topId = cat.level === 1 ? cat.id : cat.parent_id
-    else if (sub) topId = sub.level === 1 ? sub.id : sub.parent_id
-    if (!topId) return { id: null, name: null }
-    const top = catById.get(topId)
-    return { id: topId, name: top?.name ?? null }
-  }
-
-  const windowStart = windows[0]!.createdFrom.toISOString()
-  const windowEnd = windows[windows.length - 1]!.createdTo.toISOString()
-
-  const { data: tickets } = await supabase
-    .from('tickets')
-    .select('created_at, category_id, subcategory_id, territory_id')
-    .eq('organization_id', orgId)
-    .gte('created_at', windowStart)
-    .lte('created_at', windowEnd)
-
-  const territorySet = new Set(resolved.territoryIds)
-  const counts = new Map<string, RawMonthlyCategoryRow>()
-
-  for (const t of tickets ?? []) {
-    const tid = t.territory_id as string | null
-    const inTerritory =
-      (resolved.includeNullTerritory && tid == null) ||
-      (tid != null && territorySet.has(tid))
-    if (!inTerritory) continue
-
-    const createdAt = new Date(t.created_at as string)
-    const monthKey = `${createdAt.getUTCFullYear()}-${String(createdAt.getUTCMonth() + 1).padStart(2, '0')}`
-    const top = topLevelCategoryId(t as { category_id: string | null; subcategory_id: string | null })
-    const mapKey = `${monthKey}::${top.id ?? '__uncategorized__'}`
-    const existing = counts.get(mapKey)
-    if (existing) {
-      existing.count += 1
-    } else {
-      counts.set(mapKey, {
-        month_key: monthKey,
-        category_id: top.id,
-        category_name: top.name,
-        count: 1,
-      })
-    }
-  }
-
-  return [...counts.values()]
-}
-
 export async function getCategoryMonthlyChart(
   orgId: string,
   resolved: ResolvedDashboardWebTerritoryFilters,
 ): Promise<CategoryMonthlyChartResponse> {
   const windows = buildUtcMonthWindows(resolved.monthCount)
-  const rows = isPostgresMode()
-    ? await aggregateMonthlyCategoryCountsPg(orgId, resolved, windows)
-    : await aggregateMonthlyCategoryCountsSupabase(orgId, resolved, windows)
+  const rows = await aggregateMonthlyCategoryCountsPg(orgId, resolved, windows)
 
   const globalRows = rollupGlobalCategoryRows(rows)
   const plan = planCategorySegments(globalRows, resolved.segmentLimit, {

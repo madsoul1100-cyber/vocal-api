@@ -15,7 +15,7 @@
  */
 
 import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import {
   buildTerritoryAncestorChain,
   loadTerritoryParentMap,
@@ -71,23 +71,12 @@ async function getTerritoryAssignmentCursor(
   organizationId: string,
   territoryId: string,
 ): Promise<string | null> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ last_worker_id: string | null }>(
-      `SELECT last_worker_id FROM territory_assignment_cursors
+  const res = await dbQuery<{ last_worker_id: string | null }>(
+    `SELECT last_worker_id FROM territory_assignment_cursors
        WHERE organization_id = $1 AND territory_id = $2`,
-      [organizationId, territoryId],
-    )
-    return res.rows[0]?.last_worker_id ?? null
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('territory_assignment_cursors')
-    .select('last_worker_id')
-    .eq('organization_id', organizationId)
-    .eq('territory_id', territoryId)
-    .maybeSingle()
-  return (data?.last_worker_id as string | null) ?? null
+    [organizationId, territoryId],
+  )
+  return res.rows[0]?.last_worker_id ?? null
 }
 
 export async function advanceTerritoryRoundRobinCursor(
@@ -95,24 +84,13 @@ export async function advanceTerritoryRoundRobinCursor(
   territoryId: string,
   workerId: string,
 ): Promise<void> {
-  if (isPostgresMode()) {
-    await dbQuery(
-      `INSERT INTO territory_assignment_cursors (organization_id, territory_id, last_worker_id, updated_at)
+  await dbQuery(
+    `INSERT INTO territory_assignment_cursors (organization_id, territory_id, last_worker_id, updated_at)
        VALUES ($1, $2, $3, now())
        ON CONFLICT (organization_id, territory_id)
        DO UPDATE SET last_worker_id = EXCLUDED.last_worker_id, updated_at = now()`,
-      [organizationId, territoryId, workerId],
-    )
-    return
-  }
-
-  const supabase = createDbClient()
-  await supabase.from('territory_assignment_cursors').upsert({
-    organization_id: organizationId,
-    territory_id: territoryId,
-    last_worker_id: workerId,
-    updated_at: new Date().toISOString(),
-  })
+    [organizationId, territoryId, workerId],
+  )
 }
 
 /**
@@ -126,9 +104,9 @@ export async function advanceTerritoryRoundRobinCursor(
  * gets stuck. Workers already in `ticket.offered_worker_ids` are excluded.
  */
 export async function listCandidateWorkers(ticketId: string): Promise<CandidateWorker[]> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: ticket } = await supabase
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('id, organization_id, territory_id, latitude, longitude, offered_worker_ids')
     .eq('id', ticketId)
@@ -138,7 +116,7 @@ export async function listCandidateWorkers(ticketId: string): Promise<CandidateW
   const excluded = new Set<string>((ticket.offered_worker_ids as string[] | null) ?? [])
 
   // Fetch all active ground workers in the org with their territory memberships.
-  const { data: workers } = await supabase
+  const { data: workers } = await dbClient
     .from('users')
     .select(`
       id, full_name,
@@ -154,7 +132,7 @@ export async function listCandidateWorkers(ticketId: string): Promise<CandidateW
   if (!workers) return []
 
   // Count active (non-closed) tickets per worker for load balancing.
-  const { data: activeCounts } = await supabase
+  const { data: activeCounts } = await dbClient
     .from('tickets')
     .select('owner_user_id')
     .eq('organization_id', ticket.organization_id)
@@ -267,9 +245,9 @@ export async function findNearestAvailableWorker(ticketId: string): Promise<Cand
  * When multiple workers share a level, round-robin picks the next worker in rotation.
  */
 export async function findTerritoryOwner(ticketId: string): Promise<TerritoryOwnerMatch | null> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: ticket } = await supabase
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('id, organization_id, territory_id, offered_worker_ids')
     .eq('id', ticketId)
@@ -281,7 +259,7 @@ export async function findTerritoryOwner(ticketId: string): Promise<TerritoryOwn
 
   const excluded = new Set<string>((ticket.offered_worker_ids as string[] | null) ?? [])
 
-  const { data: workers } = await supabase
+  const { data: workers } = await dbClient
     .from('users')
     .select(`id, full_name, user_territories(territory_id)`)
     .eq('organization_id', ticket.organization_id)
@@ -338,8 +316,8 @@ export async function findTerritoryOwner(ticketId: string): Promise<TerritoryOwn
  * for testing if no row is found.
  */
 export async function getAcceptanceSlaMinutes(organizationId: string): Promise<number> {
-  const supabase = createDbClient()
-  const { data } = await supabase
+  const dbClient = createDbClient()
+  const { data } = await dbClient
     .from('organization_settings')
     .select('acceptance_sla_minutes')
     .eq('organization_id', organizationId)
@@ -365,9 +343,9 @@ export async function offerTicketToWorker(args: {
    */
   parallelWithTriage?: boolean
 }): Promise<{ ok: true; assignmentId: string; expiresAt: string } | { ok: false; error: string }> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: ticket } = await supabase
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select(
       'id, organization_id, stage, sub_status, needs_triage, offered_worker_ids, assignment_attempt_count',
@@ -392,13 +370,13 @@ export async function offerTicketToWorker(args: {
   const expiresAt = new Date(now.getTime() + slaMinutes * 60 * 1000).toISOString()
 
   // Expire any stale current offers on this ticket.
-  await supabase
+  await dbClient
     .from('ticket_assignments')
     .update({ is_current: false })
     .eq('ticket_id', args.ticketId)
     .eq('is_current', true)
 
-  const { data: assignment, error } = await supabase
+  const { data: assignment, error } = await dbClient
     .from('ticket_assignments')
     .insert({
       ticket_id: args.ticketId,
@@ -429,9 +407,9 @@ export async function offerTicketToWorker(args: {
     ticketPatch.needs_triage = false
   }
 
-  await supabase.from('tickets').update(ticketPatch).eq('id', args.ticketId)
+  await dbClient.from('tickets').update(ticketPatch).eq('id', args.ticketId)
 
-  await supabase.from('ticket_stage_history').insert({
+  await dbClient.from('ticket_stage_history').insert({
     ticket_id: args.ticketId,
     from_stage: ticket.stage,
     to_stage: 'in_progress',
@@ -446,7 +424,7 @@ export async function offerTicketToWorker(args: {
     system_action: !args.assignedByUserId,
   })
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: ticket.organization_id,
     event_type: 'ticket_offered_to_worker',
     entity_type: 'ticket',
@@ -497,9 +475,9 @@ export async function directAssignTicketToWorker(args: {
   parallelWithTriage?: boolean
   matchedTerritoryId?: string | null
 }): Promise<{ ok: true; assignmentId: string } | { ok: false; error: string }> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: ticket } = await supabase
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('id, organization_id, stage, sub_status, anonymous_flag, citizen_id, offered_worker_ids, assignment_attempt_count')
     .eq('id', args.ticketId)
@@ -514,7 +492,7 @@ export async function directAssignTicketToWorker(args: {
   const now = new Date()
   const nowIso = now.toISOString()
 
-  const { data: settings } = await supabase
+  const { data: settings } = await dbClient
     .from('organization_settings')
     .select('first_contact_sla_hours, resolution_plan_sla_hours')
     .eq('organization_id', ticket.organization_id)
@@ -525,13 +503,13 @@ export async function directAssignTicketToWorker(args: {
   const slaResolutionDueAt = new Date(now.getTime() + resolutionHours * 60 * 60 * 1000).toISOString()
 
   // Retire any current offer/assignment on this ticket.
-  await supabase
+  await dbClient
     .from('ticket_assignments')
     .update({ is_current: false })
     .eq('ticket_id', args.ticketId)
     .eq('is_current', true)
 
-  const { data: assignment, error } = await supabase
+  const { data: assignment, error } = await dbClient
     .from('ticket_assignments')
     .insert({
       ticket_id: args.ticketId,
@@ -566,9 +544,9 @@ export async function directAssignTicketToWorker(args: {
     ticketPatch.needs_triage = false
   }
 
-  await supabase.from('tickets').update(ticketPatch).eq('id', args.ticketId)
+  await dbClient.from('tickets').update(ticketPatch).eq('id', args.ticketId)
 
-  await supabase.from('ticket_stage_history').insert({
+  await dbClient.from('ticket_stage_history').insert({
     ticket_id: args.ticketId,
     from_stage: ticket.stage,
     to_stage: 'in_progress',
@@ -579,7 +557,7 @@ export async function directAssignTicketToWorker(args: {
     system_action: !args.assignedByUserId,
   })
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: ticket.organization_id,
     event_type: 'ticket_auto_assigned_to_territory_owner',
     entity_type: 'ticket',
@@ -621,8 +599,8 @@ export async function autoAssignTicketByTerritory(
     organizationId?: string
   },
 ): Promise<TerritoryAutoAssignResult> {
-  const supabase = createDbClient()
-  const { data: ticketRow } = await supabase
+  const dbClient = createDbClient()
+  const { data: ticketRow } = await dbClient
     .from('tickets')
     .select('organization_id, territory_id, location_text, original_issue_text, latitude, longitude')
     .eq('id', ticketId)
@@ -662,7 +640,7 @@ export async function autoAssignTicketByTerritory(
 
   const match = await findTerritoryOwner(ticketId)
   if (!match) {
-    const { data: refreshed } = await supabase
+    const { data: refreshed } = await dbClient
       .from('tickets')
       .select('territory_id')
       .eq('id', ticketId)
@@ -780,7 +758,7 @@ export async function expireStaleAssignments(): Promise<{
   escalated: number
   sla_breached: number
 }> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const nowIso = new Date().toISOString()
 
   let expired = 0
@@ -788,7 +766,7 @@ export async function expireStaleAssignments(): Promise<{
   let escalated = 0
   let sla_breached = 0
 
-  const { data: stale } = await supabase
+  const { data: stale } = await dbClient
     .from('ticket_assignments')
     .select('id, ticket_id, worker_user_id, expires_at')
     .eq('status', 'offered')
@@ -797,12 +775,12 @@ export async function expireStaleAssignments(): Promise<{
 
   for (const a of (stale ?? [])) {
     expired++
-    await supabase
+    await dbClient
       .from('ticket_assignments')
       .update({ status: 'expired', responded_at: nowIso, is_current: false })
       .eq('id', a.id)
 
-    const { data: ticket } = await supabase
+    const { data: ticket } = await dbClient
       .from('tickets')
       .select(
         'id, ticket_number, organization_id, stage, sub_status, assignment_attempt_count, needs_triage, source_channel',
@@ -824,7 +802,7 @@ export async function expireStaleAssignments(): Promise<{
       await notifyWorkerOfReassignment(a.worker_user_id, ticket.ticket_number)
     }
 
-    const { data: settings } = await supabase
+    const { data: settings } = await dbClient
       .from('organization_settings')
       .select('max_assignment_attempts')
       .eq('organization_id', ticket.organization_id)
@@ -833,7 +811,7 @@ export async function expireStaleAssignments(): Promise<{
 
     if ((ticket.assignment_attempt_count ?? 0) >= maxAttempts) {
       // Bounce to escalation queue
-      await supabase
+      await dbClient
         .from('tickets')
         .update({
           stage: 'on_hold',
@@ -844,7 +822,7 @@ export async function expireStaleAssignments(): Promise<{
         })
         .eq('id', ticket.id)
 
-      await supabase.from('ticket_stage_history').insert({
+      await dbClient.from('ticket_stage_history').insert({
         ticket_id: ticket.id,
         from_stage: ticket.stage,
         to_stage: 'on_hold',
@@ -854,7 +832,7 @@ export async function expireStaleAssignments(): Promise<{
         system_action: true,
       })
 
-      await supabase.from('audit_logs').insert({
+      await dbClient.from('audit_logs').insert({
         organization_id: ticket.organization_id,
         event_type: 'ticket_escalated_no_acceptance',
         entity_type: 'ticket',
@@ -868,7 +846,7 @@ export async function expireStaleAssignments(): Promise<{
 
     const next = await findNearestAvailableWorker(ticket.id)
     if (!next) {
-      await supabase
+      await dbClient
         .from('tickets')
         .update({
           stage: 'on_hold',
@@ -878,7 +856,7 @@ export async function expireStaleAssignments(): Promise<{
           updated_at: nowIso,
         })
         .eq('id', ticket.id)
-      await supabase.from('audit_logs').insert({
+      await dbClient.from('audit_logs').insert({
         organization_id: ticket.organization_id,
         event_type: 'ticket_no_candidate_worker',
         entity_type: 'ticket',
@@ -901,7 +879,7 @@ export async function expireStaleAssignments(): Promise<{
   }
 
   // SLA breach scan — first-contact + resolution.
-  const { data: breaches } = await supabase
+  const { data: breaches } = await dbClient
     .from('tickets')
     .select('id, organization_id, sla_first_contact_due_at, sla_resolution_due_at, first_contacted_at, closed_at')
     .eq('sla_breached_flag', false)
@@ -914,8 +892,8 @@ export async function expireStaleAssignments(): Promise<{
       t.sla_resolution_due_at && new Date(t.sla_resolution_due_at) < new Date(nowIso) && !t.closed_at
     if (!firstContactBreached && !resolutionBreached) continue
 
-    await supabase.from('tickets').update({ sla_breached_flag: true, updated_at: nowIso }).eq('id', t.id)
-    await supabase.from('audit_logs').insert({
+    await dbClient.from('tickets').update({ sla_breached_flag: true, updated_at: nowIso }).eq('id', t.id)
+    await dbClient.from('audit_logs').insert({
       organization_id: t.organization_id,
       event_type: 'ticket_sla_breached',
       entity_type: 'ticket',

@@ -1,5 +1,5 @@
 /**
- * Apply SQL migrations from supabase/migrations/ to DATABASE_URL (RDS / local Postgres).
+ * Apply SQL migrations from db/migrations/ to DATABASE_URL (RDS / local Postgres).
  *
  * Usage:
  *   npm run db:migrate
@@ -15,7 +15,7 @@ dotenv.config()
 dotenv.config({ path: '.env.local', override: true })
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const migrationsDir = path.resolve(__dirname, '../supabase/migrations')
+const migrationsDir = path.resolve(__dirname, '../db/migrations')
 
 async function main() {
   const url = process.env.DATABASE_URL?.trim()

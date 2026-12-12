@@ -1,5 +1,4 @@
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import {
   categoryNameFromOfferCategory,
   loadAiSuggestedCategoryLabels,
@@ -52,12 +51,6 @@ export interface WorkerAssignmentsPayload {
     citizen_phone: string | null
   }>
   telegramLinked: boolean
-}
-
-function normalizeTicketJoin(raw: unknown): Record<string, unknown> | null {
-  if (!raw) return null
-  if (Array.isArray(raw)) return (raw[0] as Record<string, unknown>) ?? null
-  return raw as Record<string, unknown>
 }
 
 function buildOfferTicket(
@@ -163,10 +156,7 @@ async function rowToCurrentOffer(row: OfferAssignmentRow): Promise<WorkerCurrent
 }
 
 export async function getWorkerAssignments(workerId: string): Promise<WorkerAssignmentsPayload> {
-  if (isPostgresMode()) {
-    return getWorkerAssignmentsPg(workerId)
-  }
-  return getWorkerAssignmentsSupabase(workerId)
+  return getWorkerAssignmentsPg(workerId)
 }
 
 async function getWorkerAssignmentsPg(workerId: string): Promise<WorkerAssignmentsPayload> {
@@ -252,191 +242,10 @@ async function getWorkerAssignmentsPg(workerId: string): Promise<WorkerAssignmen
   }
 }
 
-async function getWorkerAssignmentsSupabase(workerId: string): Promise<WorkerAssignmentsPayload> {
-  const supabase = createDbClient()
-  const nowISO = new Date().toISOString()
-
-  const { data: offeredRaw } = await supabase
-    .from('ticket_assignments')
-    .select(
-      `
-      id, offered_at, expires_at,
-      tickets(
-        id, ticket_number, title, original_issue_text,
-        location_text, latitude, longitude,
-        severity, stage, sub_status, critical_flag,
-        category:issue_categories!tickets_category_id_fkey(id, name)
-      )
-    `,
-    )
-    .eq('worker_user_id', workerId)
-    .eq('is_current', true)
-    .eq('status', 'offered')
-    .gt('expires_at', nowISO)
-    .maybeSingle()
-
-  let offered: WorkerAssignmentsPayload['offered'] = null
-  if (offeredRaw) {
-    const ticket = normalizeTicketJoin((offeredRaw as { tickets?: unknown }).tickets)
-    if (ticket) {
-      const cat = normalizeTicketJoin(ticket.category)
-      const ticketId = String(ticket.id)
-      const aiLabels = await loadAiSuggestedCategoryLabels([ticketId])
-      const category = resolveOfferCategory(
-        ticketId,
-        cat?.id as string | null,
-        (cat?.name as string | null) ?? null,
-        aiLabels,
-      )
-      offered = {
-        id: offeredRaw.id as string,
-        offered_at: offeredRaw.offered_at as string,
-        expires_at: offeredRaw.expires_at as string,
-        ticket: {
-          id: ticketId,
-          ticket_number: String(ticket.ticket_number),
-          title: (ticket.title as string | null) ?? null,
-          original_issue_text: (ticket.original_issue_text as string | null) ?? null,
-          location_text: (ticket.location_text as string | null) ?? null,
-          latitude: (ticket.latitude as number | null) ?? null,
-          longitude: (ticket.longitude as number | null) ?? null,
-          severity: (ticket.severity as string | null) ?? null,
-          stage: String(ticket.stage),
-          sub_status: String(ticket.sub_status),
-          critical_flag: ticket.critical_flag === true,
-          category,
-          category_name: categoryNameFromOfferCategory(category),
-        },
-      }
-    }
-  }
-
-  const { data: activeRaw } = await supabase
-    .from('tickets')
-    .select(
-      `
-      id, ticket_number, title, original_issue_text,
-      location_text, severity, stage, sub_status,
-      accepted_at, sla_first_contact_due_at, sla_resolution_due_at,
-      citizen_id, citizen_identity_revealed_at
-    `,
-    )
-    .eq('owner_user_id', workerId)
-    .eq('stage', 'in_progress')
-    .neq('sub_status', 'assigned_awaiting_acceptance')
-    .order('accepted_at', { ascending: true })
-
-  const revealedCitizenIds = (activeRaw ?? [])
-    .filter((t) => t.citizen_id && t.citizen_identity_revealed_at)
-    .map((t) => t.citizen_id as string)
-
-  const citizenPhoneMap: Record<string, string | null> = {}
-  if (revealedCitizenIds.length > 0) {
-    const { data: identities } = await supabase
-      .from('citizen_channel_identities')
-      .select('citizen_id, phone')
-      .in('citizen_id', revealedCitizenIds)
-      .not('phone', 'is', null)
-    for (const row of identities ?? []) {
-      if (!citizenPhoneMap[row.citizen_id]) citizenPhoneMap[row.citizen_id] = row.phone
-    }
-  }
-
-  const { data: userRow } = await supabase
-    .from('users')
-    .select('metadata_json')
-    .eq('id', workerId)
-    .single()
-
-  const meta = userRow?.metadata_json as Record<string, unknown> | null
-
-  return {
-    offered,
-    activeTickets: (activeRaw ?? []).map((t) => ({
-      id: t.id as string,
-      ticket_number: t.ticket_number as string,
-      title: t.title as string | null,
-      original_issue_text: t.original_issue_text as string | null,
-      location_text: t.location_text as string | null,
-      severity: t.severity as string | null,
-      stage: t.stage as string,
-      sub_status: t.sub_status as string,
-      accepted_at: t.accepted_at as string | null,
-      sla_first_contact_due_at: t.sla_first_contact_due_at as string | null,
-      sla_resolution_due_at: t.sla_resolution_due_at as string | null,
-      citizen_phone: t.citizen_id ? (citizenPhoneMap[t.citizen_id as string] ?? null) : null,
-    })),
-    telegramLinked: typeof meta?.telegram_chat_id === 'number',
-  }
-}
-
 export async function getCurrentWorkerOffer(workerId: string): Promise<WorkerCurrentOffer | null> {
   const nowISO = new Date().toISOString()
 
-  if (isPostgresMode()) {
-    const row = await fetchCurrentOfferRowPg(workerId, nowISO)
-    if (!row) return null
-    return rowToCurrentOffer(row)
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('ticket_assignments')
-    .select(
-      `
-      id, offered_at, expires_at,
-      tickets(
-        id, ticket_number, title, original_issue_text, location_text, severity,
-        stage, sub_status, critical_flag,
-        category:issue_categories!tickets_category_id_fkey(id, name)
-      )
-    `,
-    )
-    .eq('worker_user_id', workerId)
-    .eq('is_current', true)
-    .eq('status', 'offered')
-    .gt('expires_at', nowISO)
-    .maybeSingle()
-
-  if (!data) return null
-  const ticket = normalizeTicketJoin((data as { tickets?: unknown }).tickets)
-  if (!ticket) {
-    return {
-      assignment_id: data.id as string,
-      offered_at: data.offered_at as string,
-      expires_at: data.expires_at as string,
-      ticket: null,
-    }
-  }
-
-  const cat = normalizeTicketJoin(ticket.category)
-  const ticketId = String(ticket.id)
-  const aiLabels = await loadAiSuggestedCategoryLabels([ticketId])
-  const category = resolveOfferCategory(
-    ticketId,
-    cat?.id as string | null,
-    (cat?.name as string | null) ?? null,
-    aiLabels,
-  )
-
-  return {
-    assignment_id: data.id as string,
-    offered_at: data.offered_at as string,
-    expires_at: data.expires_at as string,
-    ticket: {
-      id: ticketId,
-      ticket_number: String(ticket.ticket_number),
-      title: (ticket.title as string | null) ?? null,
-      original_issue_text: (ticket.original_issue_text as string | null) ?? null,
-      location_text: (ticket.location_text as string | null) ?? null,
-      latitude: null,
-      longitude: null,
-      severity: (ticket.severity as string | null) ?? null,
-      stage: String(ticket.stage),
-      sub_status: String(ticket.sub_status),
-      critical_flag: ticket.critical_flag === true,
-      category,
-      category_name: categoryNameFromOfferCategory(category),
-    },
-  }
+  const row = await fetchCurrentOfferRowPg(workerId, nowISO)
+  if (!row) return null
+  return rowToCurrentOffer(row)
 }

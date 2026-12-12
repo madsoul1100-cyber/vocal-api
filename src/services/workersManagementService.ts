@@ -1,5 +1,5 @@
 import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import { hashPassword } from '@/services/authService.js'
 import { normalizePhone } from '@/services/otpService.js'
 import {
@@ -30,8 +30,6 @@ import {
 import {
   expandTerritoryAssignmentIds,
   listOrgTerritories,
-  listTerritoryIdsByNamePattern,
-  listUserIdsWithTerritoryNameMatch,
   type TerritoryAssignmentInput,
   validateTerritoryIdsForOrg,
 } from '@/services/territoryService.js'
@@ -64,21 +62,11 @@ interface RoleRef {
 }
 
 async function listAllRoles(): Promise<RoleOption[]> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<RoleOption>(
-      `SELECT id, name, display_name, hierarchy_level
-       FROM roles WHERE active = true ORDER BY hierarchy_level ASC, display_name ASC`,
-    )
-    return res.rows.map(normalizeRoleOption)
-  }
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('roles')
-    .select('id, name, display_name, hierarchy_level')
-    .eq('active', true)
-    .order('hierarchy_level', { ascending: true })
-    .order('display_name', { ascending: true })
-  return ((data ?? []) as RoleOption[]).map(normalizeRoleOption)
+  const res = await dbQuery<RoleOption>(
+    `SELECT id, name, display_name, hierarchy_level
+     FROM roles WHERE active = true ORDER BY hierarchy_level ASC, display_name ASC`,
+  )
+  return res.rows.map(normalizeRoleOption)
 }
 
 function normalizeRoleOption(role: RoleOption): RoleOption {
@@ -97,27 +85,12 @@ export async function listAssignableRoles(actorRoleName: string | null | undefin
 }
 
 async function loadRoleById(roleId: string): Promise<RoleRef | null> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<RoleRef>(
-      `SELECT id, name, hierarchy_level FROM roles WHERE id = $1 AND active = true`,
-      [roleId],
-    )
-    const row = res.rows[0]
-    if (!row) return null
-    return {
-      ...row,
-      hierarchy_level: row.hierarchy_level ?? hierarchyLevelForRoleName(row.name) ?? 99,
-    }
-  }
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('roles')
-    .select('id, name, hierarchy_level')
-    .eq('id', roleId)
-    .eq('active', true)
-    .maybeSingle()
-  if (!data) return null
-  const row = data as RoleRef
+  const res = await dbQuery<RoleRef>(
+    `SELECT id, name, hierarchy_level FROM roles WHERE id = $1 AND active = true`,
+    [roleId],
+  )
+  const row = res.rows[0]
+  if (!row) return null
   return {
     ...row,
     hierarchy_level: row.hierarchy_level ?? hierarchyLevelForRoleName(row.name) ?? 99,
@@ -566,17 +539,6 @@ function appendPendingWorkersV2Filters(
   return clause
 }
 
-function emptyWorkersV2ListPart(
-  opts: WorkersListV2Options,
-): Pick<WorkersListV2Result, 'workers' | 'pagination' | 'pending' | 'pending_pagination'> {
-  return {
-    workers: [],
-    pagination: buildWorkersV2Pagination(opts.offset, opts.limit, 0),
-    pending: [],
-    pending_pagination: buildWorkersV2Pagination(opts.pendingOffset, opts.pendingLimit, 0),
-  }
-}
-
 async function getWorkersOrgSummaryPg(orgId: string): Promise<WorkersOrgSummary> {
   const res = await dbQuery<{ active: string; inactive: string }>(
     `SELECT
@@ -587,25 +549,6 @@ async function getWorkersOrgSummaryPg(orgId: string): Promise<WorkersOrgSummary>
   )
   const active = Number(res.rows[0]?.active ?? 0)
   const inactive = Number(res.rows[0]?.inactive ?? 0)
-  return { active, inactive, total: active + inactive }
-}
-
-async function getWorkersOrgSummarySupabase(orgId: string): Promise<WorkersOrgSummary> {
-  const supabase = createDbClient()
-  const [activeRes, inactiveRes] = await Promise.all([
-    supabase
-      .from('users')
-      .select('id', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .eq('active', true),
-    supabase
-      .from('users')
-      .select('id', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .eq('active', false),
-  ])
-  const active = activeRes.count ?? 0
-  const inactive = inactiveRes.count ?? 0
   return { active, inactive, total: active + inactive }
 }
 
@@ -715,166 +658,6 @@ async function listWorkersV2Pg(
   }
 }
 
-function workersV2NeedsTerritoryJoin(opts: WorkersListV2Options): boolean {
-  return !!(opts.territoryId || opts.territoryName)
-}
-
-function workersV2SupabaseSelect(opts: WorkersListV2Options): string {
-  const rolesEmbed = opts.role
-    ? 'roles!inner(name, display_name)'
-    : 'roles(name, display_name)'
-  const parts = [
-    'id, full_name, phone, email, active, approved_at, last_login_at, created_at, image_url',
-    rolesEmbed,
-  ]
-  if (workersV2NeedsTerritoryJoin(opts)) parts.push('user_territories!inner(territory_id)')
-  return parts.join(', ')
-}
-
-async function listWorkersV2Supabase(
-  orgId: string,
-  opts: WorkersListV2Options,
-): Promise<Pick<WorkersListV2Result, 'workers' | 'pagination' | 'pending' | 'pending_pagination'>> {
-  const supabase = createDbClient()
-
-  let territoryFilterIds: string[] | undefined
-  if (opts.territoryName && !opts.territoryId) {
-    territoryFilterIds = await listTerritoryIdsByNamePattern(orgId, opts.territoryName)
-    if (territoryFilterIds.length === 0) {
-      return emptyWorkersV2ListPart(opts)
-    }
-  }
-
-  let query = supabase
-    .from('users')
-    .select(workersV2SupabaseSelect(opts), { count: 'exact' })
-    .eq('organization_id', orgId)
-
-  if (opts.active === true) query = query.eq('active', true)
-  else if (opts.active === false) query = query.eq('active', false)
-  if (opts.roleId) query = query.eq('role_id', opts.roleId)
-  if (opts.role) query = query.eq('roles.name', opts.role)
-  if (opts.territoryId) query = query.eq('user_territories.territory_id', opts.territoryId)
-  else if (territoryFilterIds?.length) {
-    query = query.in('user_territories.territory_id', territoryFilterIds)
-  }
-
-  if (opts.keyword) {
-    const safe = opts.keyword.replace(/[%_]/g, '\\$&')
-    const territoryUserIds = await listUserIdsWithTerritoryNameMatch(orgId, opts.keyword)
-    const orParts = [
-      `full_name.ilike.%${safe}%`,
-      `email.ilike.%${safe}%`,
-      `phone.ilike.%${safe}%`,
-    ]
-    if (territoryUserIds.length > 0) {
-      orParts.push(`id.in.(${territoryUserIds.join(',')})`)
-    }
-    query = query.or(orParts.join(','))
-  }
-
-  const ascending = opts.order === 'asc'
-  if (opts.sort === 'created_at') {
-    query = query.order('created_at', { ascending }).order('full_name', { ascending: true })
-  } else if (opts.sort === 'last_login_at') {
-    query = query
-      .order('last_login_at', { ascending, nullsFirst: false })
-      .order('full_name', { ascending: true })
-  } else {
-    query = query.order('full_name', { ascending })
-  }
-
-  query = query.range(opts.offset, opts.offset + opts.limit - 1)
-
-  const { data, error, count } = await query
-  if (error) throw new Error(error.message)
-
-  let pending: PendingActivationRow[] = []
-  let pendingTotal = 0
-  if (opts.includePending) {
-    let skipPendingQuery = false
-    let pendingQuery = supabase
-      .from('worker_activation_requests')
-      .select(
-        'id, full_name, phone, email, status, created_at, notes, image_url, kyc_documents, active_requested, territories(name), roles(name, display_name), users!requested_by(full_name)',
-        { count: 'exact' },
-      )
-      .eq('organization_id', orgId)
-      .eq('status', 'pending')
-
-    if (opts.pendingRequestedBy) {
-      pendingQuery = pendingQuery.eq('requested_by', opts.pendingRequestedBy)
-    }
-    pendingQuery = pendingQuery
-      .order('created_at', { ascending: false })
-      .range(opts.pendingOffset, opts.pendingOffset + opts.pendingLimit - 1)
-
-    const pendingRes = await pendingQuery
-    if (pendingRes.error) throw new Error(pendingRes.error.message)
-    pending = await Promise.all(
-      ((pendingRes.data ?? []) as Array<Record<string, unknown>>).map((row) => {
-        const requester = row.users as { full_name?: string } | { full_name?: string }[] | null
-        const requesterName = Array.isArray(requester)
-          ? requester[0]?.full_name
-          : requester?.full_name
-        const territory = row.territories as { name: string } | { name: string }[] | null
-        const role = row.roles as
-          | { name: string; display_name: string | null }
-          | { name: string; display_name: string | null }[]
-          | null
-        return enrichPendingActivationMedia({
-          id: row.id as string,
-          full_name: row.full_name as string,
-          phone: (row.phone as string | null) ?? null,
-          email: (row.email as string | null) ?? null,
-          status: row.status as string,
-          staff_status: 'pending' as const,
-          created_at: row.created_at as string,
-          notes: (row.notes as string | null) ?? null,
-          image_url: (row.image_url as string | null) ?? null,
-          kyc_documents: Array.isArray(row.kyc_documents)
-            ? (row.kyc_documents as StaffKycDocument[])
-            : [],
-          active_requested: row.active_requested === true,
-          territories: Array.isArray(territory) ? (territory[0] ?? null) : territory,
-          roles: Array.isArray(role) ? (role[0] ?? null) : role,
-          requested_by_user: requesterName ? { full_name: requesterName } : null,
-        })
-      }),
-    )
-    pendingTotal = pendingRes.count ?? 0
-  }
-
-  const workersMapped = ((data ?? []) as unknown as Array<Record<string, unknown>>).map((row) =>
-    mapWorkerRow({
-      id: row.id as string,
-      full_name: row.full_name as string,
-      phone: (row.phone as string | null) ?? null,
-      email: (row.email as string | null) ?? null,
-      active: row.active === true,
-      approved_at: (row.approved_at as string | null) ?? null,
-      last_login_at: (row.last_login_at as string | null) ?? null,
-      created_at: row.created_at as string,
-      image_url: (row.image_url as string | null) ?? null,
-      roles: row.roles as WorkerRow['roles'],
-    }),
-  )
-
-  const workers = await enrichWorkerListRows(workersMapped)
-  const pendingEnriched = await enrichWorkerListRows(pending)
-
-  return {
-    workers,
-    pagination: buildWorkersV2Pagination(opts.offset, opts.limit, count ?? 0),
-    pending: pendingEnriched,
-    pending_pagination: buildWorkersV2Pagination(
-      opts.pendingOffset,
-      opts.pendingLimit,
-      pendingTotal,
-    ),
-  }
-}
-
 export async function listWorkersV2(
   orgId: string,
   opts: WorkersListV2Options,
@@ -887,8 +670,8 @@ export async function listWorkersV2(
       opts.pendingRequestedBy ?? (canApprove ? undefined : actor?.userId),
   }
   const [listPart, summary, territories, roles] = await Promise.all([
-    isPostgresMode() ? listWorkersV2Pg(orgId, listOpts) : listWorkersV2Supabase(orgId, listOpts),
-    isPostgresMode() ? getWorkersOrgSummaryPg(orgId) : getWorkersOrgSummarySupabase(orgId),
+    listWorkersV2Pg(orgId, listOpts),
+    getWorkersOrgSummaryPg(orgId),
     listTerritories(orgId),
     listAssignableRoles(actor?.roleName),
   ])
@@ -1102,9 +885,9 @@ async function assertUniqueStaffContact(
   phone: string | null,
   email: string | null,
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   if (phone) {
-    const { data: existingPhone } = await supabase
+    const { data: existingPhone } = await dbClient
       .from('users')
       .select('id')
       .eq('organization_id', orgId)
@@ -1115,7 +898,7 @@ async function assertUniqueStaffContact(
     }
   }
   if (email) {
-    const { data: existingEmail } = await supabase
+    const { data: existingEmail } = await dbClient
       .from('users')
       .select('id')
       .eq('organization_id', orgId)
@@ -1124,7 +907,7 @@ async function assertUniqueStaffContact(
     if (existingEmail) {
       return { ok: false, status: 409, error: 'A user with this email already exists' }
     }
-    const { data: pendingEmail } = await supabase
+    const { data: pendingEmail } = await dbClient
       .from('worker_activation_requests')
       .select('id')
       .eq('organization_id', orgId)
@@ -1212,7 +995,7 @@ export async function createOrgUser(
     profile.image_url = asset.storage_path
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const now = new Date().toISOString()
 
   if (!email) {
@@ -1243,7 +1026,7 @@ export async function createOrgUser(
   }
 
   if (mustQueueStaffActivationRequest(user.roles?.name, active)) {
-    const { data: requestRow, error: requestError } = await supabase
+    const { data: requestRow, error: requestError } = await dbClient
       .from('worker_activation_requests')
       .insert({
         organization_id: user.organization_id,
@@ -1272,7 +1055,7 @@ export async function createOrgUser(
       }
     }
 
-    await supabase.from('audit_logs').insert({
+    await dbClient.from('audit_logs').insert({
       organization_id: user.organization_id,
       event_type: 'worker_activation_requested',
       entity_type: 'worker_activation_request',
@@ -1308,7 +1091,7 @@ export async function createOrgUser(
     insert.approved_at = now
   }
 
-  const { data, error } = await supabase.from('users').insert(insert).select('id').single()
+  const { data, error } = await dbClient.from('users').insert(insert).select('id').single()
 
   if (error || !data) {
     return { ok: false as const, status: 500, error: error?.message ?? 'Insert failed' }
@@ -1316,7 +1099,7 @@ export async function createOrgUser(
 
   await syncUserTerritories(user.organization_id, data.id as string, territory_ids, territory_id)
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'user_created',
     entity_type: 'user',
@@ -1387,8 +1170,8 @@ async function loadOrgUserRow(
   orgId: string,
   userId: string,
 ): Promise<WorkerDetailRow | { error: string } | null> {
-  const supabase = createDbClient()
-  const { data, error } = await supabase
+  const dbClient = createDbClient()
+  const { data, error } = await dbClient
     .from('users')
     .select(WORKER_DETAIL_SELECT)
     .eq('id', userId)
@@ -1488,8 +1271,8 @@ export async function streamWorkerActivationMedia(
     return { ok: false, status: 403, error: 'Insufficient role' }
   }
 
-  const supabase = createDbClient()
-  const { data: request } = await supabase
+  const dbClient = createDbClient()
+  const { data: request } = await dbClient
     .from('worker_activation_requests')
     .select('id, organization_id, requested_by, image_url, kyc_documents')
     .eq('id', requestId)
@@ -1545,8 +1328,8 @@ async function syncUserTerritories(
   territoryIds: string[],
   primaryTerritoryId: string | null,
 ) {
-  const supabase = createDbClient()
-  await supabase.from('user_territories').delete().eq('user_id', userId)
+  const dbClient = createDbClient()
+  await dbClient.from('user_territories').delete().eq('user_id', userId)
 
   if (territoryIds.length === 0) return
 
@@ -1556,7 +1339,7 @@ async function syncUserTerritories(
       : territoryIds[0]!
 
   for (const territory_id of territoryIds) {
-    await supabase.from('user_territories').insert({
+    await dbClient.from('user_territories').insert({
       user_id: userId,
       territory_id,
       is_primary: territory_id === primary,
@@ -1573,8 +1356,8 @@ export async function updateOrgUser(
     return { ok: false as const, status: 403, error: 'Insufficient role' }
   }
 
-  const supabase = createDbClient()
-  const { data: current } = await supabase
+  const dbClient = createDbClient()
+  const { data: current } = await dbClient
     .from('users')
     .select('id, organization_id, active, approved_at')
     .eq('id', userId)
@@ -1602,7 +1385,7 @@ export async function updateOrgUser(
     const phoneRaw = clean(body.phone, 40)
     const phone = phoneRaw ? normalizePhone(phoneRaw) ?? phoneRaw : null
     if (phone) {
-      const { data: existingPhone } = await supabase
+      const { data: existingPhone } = await dbClient
         .from('users')
         .select('id')
         .eq('organization_id', actor.organization_id)
@@ -1621,7 +1404,7 @@ export async function updateOrgUser(
     const emailRaw = clean(body.email, 200)
     const email = emailRaw ? emailRaw.toLowerCase() : null
     if (email) {
-      const { data: existingEmail } = await supabase
+      const { data: existingEmail } = await dbClient
         .from('users')
         .select('id')
         .eq('organization_id', actor.organization_id)
@@ -1767,7 +1550,7 @@ export async function updateOrgUser(
   }
 
   if (Object.keys(updates).length > 1) {
-    const { error } = await supabase
+    const { error } = await dbClient
       .from('users')
       .update(updates)
       .eq('id', userId)
@@ -1786,7 +1569,7 @@ export async function updateOrgUser(
   }
 
   if (Object.keys(auditChanges).length > 0) {
-    await supabase.from('audit_logs').insert({
+    await dbClient.from('audit_logs').insert({
       organization_id: actor.organization_id,
       event_type: 'user_updated',
       entity_type: 'user',
@@ -1819,8 +1602,8 @@ export async function deactivateOrgUser(
     return { ok: false as const, status: 400, error: 'Cannot deactivate your own account' }
   }
 
-  const supabase = createDbClient()
-  const { data: current } = await supabase
+  const dbClient = createDbClient()
+  const { data: current } = await dbClient
     .from('users')
     .select('id, organization_id, active, full_name')
     .eq('id', userId)
@@ -1836,7 +1619,7 @@ export async function deactivateOrgUser(
   }
 
   const now = new Date().toISOString()
-  const { error } = await supabase
+  const { error } = await dbClient
     .from('users')
     .update({ active: false, updated_at: now })
     .eq('id', userId)
@@ -1844,7 +1627,7 @@ export async function deactivateOrgUser(
 
   if (error) return { ok: false as const, status: 500, error: error.message }
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: actor.organization_id,
     event_type: 'user_deactivated',
     entity_type: 'user',
@@ -1880,8 +1663,8 @@ export async function processActivationRequest(
     return { ok: false as const, status: 400, error: 'A reason is required to reject' }
   }
 
-  const supabase = createDbClient()
-  const { data: request } = await supabase
+  const dbClient = createDbClient()
+  const { data: request } = await dbClient
     .from('worker_activation_requests')
     .select(
       'id, organization_id, status, full_name, phone, email, territory_id, role_id, password_hash, notes, image_url, kyc_documents, active_requested, metadata_json',
@@ -1948,7 +1731,7 @@ export async function processActivationRequest(
       updated_at: now,
     }
 
-    const { data: created, error: createError } = await supabase
+    const { data: created, error: createError } = await dbClient
       .from('users')
       .insert(insert)
       .select('id')
@@ -1978,7 +1761,7 @@ export async function processActivationRequest(
       (request.territory_id as string | null) ?? territoryCheck.ids[0] ?? null,
     )
 
-    await supabase.from('audit_logs').insert({
+    await dbClient.from('audit_logs').insert({
       organization_id: user.organization_id,
       event_type: 'user_created',
       entity_type: 'user',
@@ -1995,7 +1778,7 @@ export async function processActivationRequest(
     })
   }
 
-  const { error } = await supabase
+  const { error } = await dbClient
     .from('worker_activation_requests')
     .update({
       status: newStatus,
@@ -2009,7 +1792,7 @@ export async function processActivationRequest(
 
   if (error) return { ok: false as const, status: 500, error: error.message }
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type:
       action === 'approve' ? 'worker_activation_approved' : 'worker_activation_rejected',

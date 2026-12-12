@@ -16,8 +16,7 @@
  *   DELAY_MS           Pause between tickets when calling AI (default 300)
  */
 import '../src/loadEnv.js'
-import { dbQuery, isPostgresMode } from '../src/lib/db.js'
-import { createDbClient } from '../src/lib/dbClient.js'
+import { dbQuery } from '../src/lib/db.js'
 import { getDistrictAncestor } from '../src/services/territoryCandidateService.js'
 import {
   resolveAndApplyTicketTerritory,
@@ -62,83 +61,32 @@ function districtLabel(
 async function loadTickets(organizationId: string): Promise<TicketRow[]> {
   const nullFilter = ONLY_NULL ? 'AND t.territory_id IS NULL' : ''
 
-  if (isPostgresMode()) {
-    const res = await dbQuery<TicketRow>(
-      `SELECT
-         t.id,
-         t.ticket_number,
-         t.organization_id,
-         t.territory_id,
-         tr.name AS territory_name,
-         t.location_text,
-         t.original_issue_text,
-         t.latitude,
-         t.longitude,
-         t.created_at::text
-       FROM tickets t
-       LEFT JOIN territories tr ON tr.id = t.territory_id
-       WHERE t.organization_id = $1
-         ${nullFilter}
-         AND (
-           (t.location_text IS NOT NULL AND btrim(t.location_text) <> '')
-           OR (t.original_issue_text IS NOT NULL AND btrim(t.original_issue_text) <> '')
-           OR (t.latitude IS NOT NULL AND t.longitude IS NOT NULL)
-         )
-       ORDER BY t.created_at DESC
-       LIMIT $2`,
-      [organizationId, LIMIT],
-    )
-    return res.rows
-  }
-
-  const supabase = createDbClient()
-  let query = supabase
-    .from('tickets')
-    .select(
-      'id, ticket_number, organization_id, territory_id, location_text, original_issue_text, latitude, longitude, created_at',
-    )
-    .eq('organization_id', organizationId)
-    .order('created_at', { ascending: false })
-    .limit(LIMIT)
-
-  if (ONLY_NULL) {
-    query = query.is('territory_id', null)
-  }
-
-  const { data, error } = await query
-  if (error) throw new Error(error.message)
-
-  const rows = (data ?? []).filter(
-    (t) =>
-      (t.location_text && String(t.location_text).trim()) ||
-      (t.original_issue_text && String(t.original_issue_text).trim()) ||
-      (t.latitude != null && t.longitude != null),
+  const res = await dbQuery<TicketRow>(
+    `SELECT
+       t.id,
+       t.ticket_number,
+       t.organization_id,
+       t.territory_id,
+       tr.name AS territory_name,
+       t.location_text,
+       t.original_issue_text,
+       t.latitude,
+       t.longitude,
+       t.created_at::text
+     FROM tickets t
+     LEFT JOIN territories tr ON tr.id = t.territory_id
+     WHERE t.organization_id = $1
+       ${nullFilter}
+       AND (
+         (t.location_text IS NOT NULL AND btrim(t.location_text) <> '')
+         OR (t.original_issue_text IS NOT NULL AND btrim(t.original_issue_text) <> '')
+         OR (t.latitude IS NOT NULL AND t.longitude IS NOT NULL)
+       )
+     ORDER BY t.created_at DESC
+     LIMIT $2`,
+    [organizationId, LIMIT],
   )
-
-  const territoryIds = [...new Set(rows.map((r) => r.territory_id).filter(Boolean))] as string[]
-  const nameById = new Map<string, string>()
-  if (territoryIds.length > 0) {
-    const { data: territories } = await supabase
-      .from('territories')
-      .select('id, name')
-      .in('id', territoryIds)
-    for (const tr of territories ?? []) {
-      nameById.set(tr.id as string, tr.name as string)
-    }
-  }
-
-  return rows.map((t) => ({
-    id: t.id as string,
-    ticket_number: t.ticket_number as string,
-    organization_id: t.organization_id as string,
-    territory_id: (t.territory_id as string | null) ?? null,
-    territory_name: t.territory_id ? (nameById.get(t.territory_id as string) ?? null) : null,
-    location_text: (t.location_text as string | null) ?? null,
-    original_issue_text: (t.original_issue_text as string | null) ?? null,
-    latitude: t.latitude as number | null,
-    longitude: t.longitude as number | null,
-    created_at: t.created_at as string,
-  }))
+  return res.rows
 }
 
 async function main() {

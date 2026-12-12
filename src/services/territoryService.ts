@@ -1,5 +1,5 @@
 import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import { canAccessWorkersPage } from '@/lib/roleHierarchy.js'
 
 export interface TerritoryOption {
@@ -43,49 +43,21 @@ function canManageTerritories(role: string | null | undefined): boolean {
 }
 
 async function ensureDefaultTerritoryLevel(orgId: string): Promise<string> {
-  const supabase = createDbClient()
+  const existing = await dbQuery<{ id: string }>(
+    `SELECT id FROM territory_level_definitions
+     WHERE organization_id = $1 AND level_order = 1
+     LIMIT 1`,
+    [orgId],
+  )
+  if (existing.rows[0]?.id) return existing.rows[0].id
 
-  if (isPostgresMode()) {
-    const existing = await dbQuery<{ id: string }>(
-      `SELECT id FROM territory_level_definitions
-       WHERE organization_id = $1 AND level_order = 1
-       LIMIT 1`,
-      [orgId],
-    )
-    if (existing.rows[0]?.id) return existing.rows[0].id
-
-    const created = await dbQuery<{ id: string }>(
-      `INSERT INTO territory_level_definitions (organization_id, level_order, label)
-       VALUES ($1, 1, 'Area')
-       RETURNING id`,
-      [orgId],
-    )
-    return created.rows[0]!.id
-  }
-
-  const { data: existing } = await supabase
-    .from('territory_level_definitions')
-    .select('id')
-    .eq('organization_id', orgId)
-    .eq('level_order', 1)
-    .maybeSingle()
-
-  if (existing?.id) return existing.id as string
-
-  const { data: created, error } = await supabase
-    .from('territory_level_definitions')
-    .insert({
-      organization_id: orgId,
-      level_order: 1,
-      label: 'Area',
-    })
-    .select('id')
-    .single()
-
-  if (error || !created) {
-    throw new Error(error?.message ?? 'Could not create territory level definition')
-  }
-  return created.id as string
+  const created = await dbQuery<{ id: string }>(
+    `INSERT INTO territory_level_definitions (organization_id, level_order, label)
+     VALUES ($1, 1, 'Area')
+     RETURNING id`,
+    [orgId],
+  )
+  return created.rows[0]!.id
 }
 
 type TerritoryNodeRow = TerritoryRow & { has_children: boolean }
@@ -108,74 +80,28 @@ export function invalidateTerritoryTreeCache(orgId?: string): void {
 }
 
 async function loadOrgTerritoryRows(orgId: string): Promise<TerritoryRow[]> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<TerritoryRow>(
-      `SELECT t.id, t.name, t.code, t.parent_territory_id,
-              t.centroid_lat, t.centroid_lng,
-              tld.level_order, tld.label AS level_label
-       FROM territories t
-       INNER JOIN territory_level_definitions tld ON tld.id = t.level_definition_id
-       WHERE t.organization_id = $1 AND t.active = true
-       ORDER BY tld.level_order ASC, t.name ASC`,
-      [orgId],
-    )
-    return res.rows
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('territories')
-    .select(
-      `id, name, code, parent_territory_id, centroid_lat, centroid_lng,
-       territory_level_definitions(level_order, label)`,
-    )
-    .eq('organization_id', orgId)
-    .eq('active', true)
-
-  const rows: TerritoryRow[] = []
-  for (const t of data ?? []) {
-    const level = t.territory_level_definitions as
-      | { level_order: number; label: string }
-      | { level_order: number; label: string }[]
-      | null
-    const lvl = Array.isArray(level) ? level[0] : level
-    if (!lvl) continue
-    rows.push({
-      id: t.id as string,
-      name: t.name as string,
-      code: (t.code as string | null) ?? null,
-      parent_territory_id: (t.parent_territory_id as string | null) ?? null,
-      level_order: Number(lvl.level_order),
-      level_label: lvl.label,
-      centroid_lat: (t.centroid_lat as number | null) ?? null,
-      centroid_lng: (t.centroid_lng as number | null) ?? null,
-    })
-  }
-  rows.sort((a, b) => a.level_order - b.level_order || a.name.localeCompare(b.name))
-  return rows
+  const res = await dbQuery<TerritoryRow>(
+    `SELECT t.id, t.name, t.code, t.parent_territory_id,
+            t.centroid_lat, t.centroid_lng,
+            tld.level_order, tld.label AS level_label
+     FROM territories t
+     INNER JOIN territory_level_definitions tld ON tld.id = t.level_definition_id
+     WHERE t.organization_id = $1 AND t.active = true
+     ORDER BY tld.level_order ASC, t.name ASC`,
+    [orgId],
+  )
+  return res.rows
 }
 
 export async function listTerritoryLevels(orgId: string): Promise<TerritoryLevelInfo[]> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<TerritoryLevelInfo>(
-      `SELECT level_order, label
-       FROM territory_level_definitions
-       WHERE organization_id = $1 AND active = true
-       ORDER BY level_order ASC`,
-      [orgId],
-    )
-    return res.rows
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('territory_level_definitions')
-    .select('level_order, label')
-    .eq('organization_id', orgId)
-    .eq('active', true)
-    .order('level_order', { ascending: true })
-
-  return (data ?? []) as TerritoryLevelInfo[]
+  const res = await dbQuery<TerritoryLevelInfo>(
+    `SELECT level_order, label
+     FROM territory_level_definitions
+     WHERE organization_id = $1 AND active = true
+     ORDER BY level_order ASC`,
+    [orgId],
+  )
+  return res.rows
 }
 
 function mapNodeRows(rows: TerritoryNodeRow[]): TerritoryHierarchyNode[] {
@@ -275,57 +201,11 @@ async function listTerritoryChildrenPg(
   return rows
 }
 
-function listTerritoryChildrenFromCache(
-  orgId: string,
-  parentTerritoryId: string | null,
-  rows: TerritoryRow[],
-): TerritoryNodeRow[] {
-  const childCount = new Map<string, number>()
-  for (const r of rows) {
-    if (r.parent_territory_id) {
-      childCount.set(r.parent_territory_id, (childCount.get(r.parent_territory_id) ?? 0) + 1)
-    }
-  }
-
-  let children: TerritoryRow[]
-  if (!parentTerritoryId) {
-    children = rows.filter(
-      (r) =>
-        r.parent_territory_id == null &&
-        r.name.trim().toLowerCase() === DEFAULT_TERRITORY_STATE_NAME.toLowerCase(),
-    )
-  } else {
-    children = rows.filter((r) => r.parent_territory_id === parentTerritoryId)
-    const state = rows.find((r) => r.id === parentTerritoryId)
-    if (state?.level_order === 1 && children.length < 25) {
-      const seen = new Set(children.map((c) => c.id))
-      for (const r of rows) {
-        if (r.level_order !== 2 || seen.has(r.id)) continue
-        if (r.parent_territory_id === parentTerritoryId) continue
-        children.push({ ...r, parent_territory_id: parentTerritoryId })
-        seen.add(r.id)
-      }
-      children.sort((a, b) => a.name.localeCompare(b.name))
-    }
-  }
-
-  return children.map((r) => ({
-    ...r,
-    has_children: (childCount.get(r.id) ?? 0) > 0,
-  }))
-}
-
 export async function listTerritoryChildren(
   orgId: string,
   parentTerritoryId: string | null,
 ): Promise<TerritoryHierarchyNode[]> {
-  const rows = isPostgresMode()
-    ? await listTerritoryChildrenPg(orgId, parentTerritoryId)
-    : listTerritoryChildrenFromCache(
-        orgId,
-        parentTerritoryId,
-        await loadOrgTerritoryRowsCached(orgId),
-      )
+  const rows = await listTerritoryChildrenPg(orgId, parentTerritoryId)
   return mapNodeRows(rows)
 }
 
@@ -361,38 +241,20 @@ export async function repairTelanganaDistrictParents(orgId: string): Promise<num
   const stateId = states[0]?.id
   if (!stateId) return 0
 
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ id: string }>(
-      `UPDATE territories t
-       SET parent_territory_id = $2::uuid, updated_at = now()
-       FROM territory_level_definitions tld
-       WHERE t.level_definition_id = tld.id
-         AND t.organization_id = $1
-         AND t.active = true
-         AND tld.level_order = 2
-         AND (t.parent_territory_id IS NULL OR t.parent_territory_id <> $2::uuid)
-       RETURNING t.id`,
-      [orgId, stateId],
-    )
-    invalidateTerritoryTreeCache(orgId)
-    return res.rowCount ?? res.rows.length
-  }
-
-  const rows = await loadOrgTerritoryRows(orgId)
-  const orphans = rows.filter((r) => r.level_order === 2 && r.parent_territory_id !== stateId)
-  if (orphans.length === 0) return 0
-
-  const supabase = createDbClient()
-  let fixed = 0
-  for (const o of orphans) {
-    const { error } = await supabase
-      .from('territories')
-      .update({ parent_territory_id: stateId, updated_at: new Date().toISOString() })
-      .eq('id', o.id)
-    if (!error) fixed++
-  }
+  const res = await dbQuery<{ id: string }>(
+    `UPDATE territories t
+     SET parent_territory_id = $2::uuid, updated_at = now()
+     FROM territory_level_definitions tld
+     WHERE t.level_definition_id = tld.id
+       AND t.organization_id = $1
+       AND t.active = true
+       AND tld.level_order = 2
+       AND (t.parent_territory_id IS NULL OR t.parent_territory_id <> $2::uuid)
+     RETURNING t.id`,
+    [orgId, stateId],
+  )
   invalidateTerritoryTreeCache(orgId)
-  return fixed
+  return res.rowCount ?? res.rows.length
 }
 
 /** All descendant territory IDs (optionally including the root). */
@@ -486,25 +348,13 @@ export function workerTerritoryCoversTicket(
 }
 
 export async function listOrgTerritories(orgId: string): Promise<TerritoryOption[]> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<TerritoryOption>(
-      `SELECT id, name FROM territories
-       WHERE organization_id = $1 AND active = true
-       ORDER BY name ASC`,
-      [orgId],
-    )
-    return res.rows
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('territories')
-    .select('id, name')
-    .eq('organization_id', orgId)
-    .eq('active', true)
-    .order('name', { ascending: true })
-
-  return (data ?? []) as TerritoryOption[]
+  const res = await dbQuery<TerritoryOption>(
+    `SELECT id, name FROM territories
+     WHERE organization_id = $1 AND active = true
+     ORDER BY name ASC`,
+    [orgId],
+  )
+  return res.rows
 }
 
 function sanitizeTerritoryNamePattern(raw: string): string {
@@ -525,25 +375,12 @@ export async function listTerritoryIdsByNamePattern(
 
   const ilike = `%${pattern}%`
 
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ id: string }>(
-      `SELECT id FROM territories
-       WHERE organization_id = $1 AND active = true AND name ILIKE $2`,
-      [orgId, ilike],
-    )
-    return res.rows.map((r) => r.id)
-  }
-
-  const supabase = createDbClient()
-  const safe = pattern.replace(/[%_]/g, '\\$&')
-  const { data } = await supabase
-    .from('territories')
-    .select('id')
-    .eq('organization_id', orgId)
-    .eq('active', true)
-    .ilike('name', `%${safe}%`)
-
-  return ((data ?? []) as Array<{ id: string }>).map((r) => r.id)
+  const res = await dbQuery<{ id: string }>(
+    `SELECT id FROM territories
+     WHERE organization_id = $1 AND active = true AND name ILIKE $2`,
+    [orgId, ilike],
+  )
+  return res.rows.map((r) => r.id)
 }
 
 /** User IDs linked to any territory whose name partially matches. */
@@ -556,27 +393,14 @@ export async function listUserIdsWithTerritoryNameMatch(
 
   const ilike = `%${pattern}%`
 
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ user_id: string }>(
-      `SELECT DISTINCT ut.user_id
-       FROM user_territories ut
-       INNER JOIN territories t ON t.id = ut.territory_id
-       WHERE t.organization_id = $1 AND t.active = true AND t.name ILIKE $2`,
-      [orgId, ilike],
-    )
-    return res.rows.map((r) => r.user_id)
-  }
-
-  const territoryIds = await listTerritoryIdsByNamePattern(orgId, pattern)
-  if (territoryIds.length === 0) return []
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('user_territories')
-    .select('user_id')
-    .in('territory_id', territoryIds)
-
-  return [...new Set(((data ?? []) as Array<{ user_id: string }>).map((r) => r.user_id))]
+  const res = await dbQuery<{ user_id: string }>(
+    `SELECT DISTINCT ut.user_id
+     FROM user_territories ut
+     INNER JOIN territories t ON t.id = ut.territory_id
+     WHERE t.organization_id = $1 AND t.active = true AND t.name ILIKE $2`,
+    [orgId, ilike],
+  )
+  return res.rows.map((r) => r.user_id)
 }
 
 export async function createOrgTerritory(
@@ -598,37 +422,23 @@ export async function createOrgTerritory(
   }
 
   const orgId = actor.organization_id
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  if (isPostgresMode()) {
-    const dup = await dbQuery<{ id: string }>(
-      `SELECT id FROM territories
+  const dup = await dbQuery<{ id: string }>(
+    `SELECT id FROM territories
        WHERE organization_id = $1 AND lower(trim(name)) = lower(trim($2))
        LIMIT 1`,
-      [orgId, name],
-    )
-    if (dup.rows[0]) {
-      return { ok: false, error: 'A territory with this name already exists', status: 409 }
-    }
-  } else {
-    const { data: existing } = await supabase
-      .from('territories')
-      .select('id, name')
-      .eq('organization_id', orgId)
-
-    const duplicate = (existing ?? []).some(
-      (t) => typeof t.name === 'string' && t.name.trim().toLowerCase() === name.toLowerCase(),
-    )
-    if (duplicate) {
-      return { ok: false, error: 'A territory with this name already exists', status: 409 }
-    }
+    [orgId, name],
+  )
+  if (dup.rows[0]) {
+    return { ok: false, error: 'A territory with this name already exists', status: 409 }
   }
 
   try {
     const levelId = await ensureDefaultTerritoryLevel(orgId)
     const now = new Date().toISOString()
 
-    const { data, error } = await supabase
+    const { data, error } = await dbClient
       .from('territories')
       .insert({
         organization_id: orgId,
@@ -658,25 +468,11 @@ export async function validateTerritoryIdsForOrg(
   const unique = [...new Set(territoryIds.filter((id) => typeof id === 'string' && id.trim()))]
   if (unique.length === 0) return { ok: true, ids: [] }
 
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ id: string }>(
-      `SELECT id FROM territories WHERE organization_id = $1 AND id = ANY($2::uuid[])`,
-      [orgId, unique],
-    )
-    if (res.rows.length !== unique.length) {
-      return { ok: false, error: 'One or more territories are invalid for this organization' }
-    }
-    return { ok: true, ids: unique }
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('territories')
-    .select('id')
-    .eq('organization_id', orgId)
-    .in('id', unique)
-
-  if ((data ?? []).length !== unique.length) {
+  const res = await dbQuery<{ id: string }>(
+    `SELECT id FROM territories WHERE organization_id = $1 AND id = ANY($2::uuid[])`,
+    [orgId, unique],
+  )
+  if (res.rows.length !== unique.length) {
     return { ok: false, error: 'One or more territories are invalid for this organization' }
   }
   return { ok: true, ids: unique }

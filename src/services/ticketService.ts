@@ -46,10 +46,10 @@ export interface TicketCreationResult {
 }
 
 export async function createTicket(input: CreateTicketInput): Promise<TicketCreationResult> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
   // Get org slug for ticket number
-  const { data: org } = await supabase
+  const { data: org } = await dbClient
     .from('organizations')
     .select('slug')
     .eq('id', input.organizationId)
@@ -60,7 +60,7 @@ export async function createTicket(input: CreateTicketInput): Promise<TicketCrea
   }
 
   // Org-scoped numbering (migration 003+): pass org id and slug.
-  const { data: seqData, error: seqError } = await supabase.rpc('generate_ticket_number', {
+  const { data: seqData, error: seqError } = await dbClient.rpc('generate_ticket_number', {
     org_id: input.organizationId,
     org_slug: org.slug,
   })
@@ -98,7 +98,7 @@ export async function createTicket(input: CreateTicketInput): Promise<TicketCrea
 
   const anonymousFlag = coerceTruthyFlag(input.anonymousFlag)
 
-  const { data: ticket, error } = await supabase
+  const { data: ticket, error } = await dbClient
     .from('tickets')
     .insert({
       organization_id: input.organizationId,
@@ -135,7 +135,7 @@ export async function createTicket(input: CreateTicketInput): Promise<TicketCrea
     `Ticket created from ${input.sourceChannel} intake`
 
   // Write initial stage history
-  await supabase.from('ticket_stage_history').insert({
+  await dbClient.from('ticket_stage_history').insert({
     ticket_id: ticket.id,
     from_stage: null,
     to_stage: 'to_do',
@@ -147,7 +147,7 @@ export async function createTicket(input: CreateTicketInput): Promise<TicketCrea
   })
 
   // Write audit log
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: input.organizationId,
     event_type: 'ticket_created',
     entity_type: 'ticket',
@@ -178,10 +178,10 @@ export async function updateTicketStage(
   changeReason: string,
   isSystemAction = false,
 ) {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
   // Get current state for history
-  const { data: current } = await supabase
+  const { data: current } = await dbClient
     .from('tickets')
     .select('id, organization_id, stage, sub_status')
     .eq('id', ticketId)
@@ -192,7 +192,7 @@ export async function updateTicketStage(
   // Enforce backward movement rule: only central support / super admin can move backward
   // (enforced at API route level before calling this function)
 
-  const { error } = await supabase
+  const { error } = await dbClient
     .from('tickets')
     .update({
       stage: newStage,
@@ -205,7 +205,7 @@ export async function updateTicketStage(
   if (error) return { success: false, error: error.message }
 
   // Append to stage history
-  await supabase.from('ticket_stage_history').insert({
+  await dbClient.from('ticket_stage_history').insert({
     ticket_id: ticketId,
     from_stage: current.stage,
     to_stage: newStage,
@@ -217,7 +217,7 @@ export async function updateTicketStage(
   })
 
   // Audit log
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: current.organization_id,
     event_type: 'ticket_stage_changed',
     entity_type: 'ticket',
@@ -239,15 +239,15 @@ export async function addTicketNote(
   noteType: 'general' | 'worker_update' | 'escalation' | 'system' | 'closure',
   isInternal = true,
 ) {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: ticket } = await supabase
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('organization_id')
     .eq('id', ticketId)
     .single()
 
-  const { data: note, error } = await supabase
+  const { data: note, error } = await dbClient
     .from('ticket_notes')
     .insert({
       ticket_id: ticketId,
@@ -262,7 +262,7 @@ export async function addTicketNote(
   if (error || !note) return { success: false, error: error?.message }
 
   // Audit log
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: ticket?.organization_id,
     event_type: 'ticket_note_added',
     entity_type: 'ticket',
@@ -282,8 +282,8 @@ export async function applyCriticalSeveritySideEffects(
 ): Promise<void> {
   if (severity !== 'critical') return
 
-  const supabase = createDbClient()
-  const { data: ticket } = await supabase
+  const dbClient = createDbClient()
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('id, organization_id, stage, sub_status')
     .eq('id', ticketId)
@@ -301,10 +301,10 @@ export async function applyCriticalSeveritySideEffects(
     patch.sub_status = 'critical_immediate_attention'
   }
 
-  await supabase.from('tickets').update(patch).eq('id', ticketId)
+  await dbClient.from('tickets').update(patch).eq('id', ticketId)
 
   if (patch.sub_status) {
-    await supabase.from('ticket_stage_history').insert({
+    await dbClient.from('ticket_stage_history').insert({
       ticket_id: ticketId,
       from_stage: ticket.stage,
       to_stage: 'to_do',
@@ -314,7 +314,7 @@ export async function applyCriticalSeveritySideEffects(
       system_action: true,
     })
 
-    await supabase.from('audit_logs').insert({
+    await dbClient.from('audit_logs').insert({
       organization_id: ticket.organization_id,
       event_type: 'ticket_critical_flagged',
       entity_type: 'ticket',

@@ -37,7 +37,7 @@ export async function resolveCitizenForWorkerIntake(
   phoneRaw: string,
   displayName: string,
 ): Promise<WorkerIntakeCitizenResult> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const phone = normalizeCitizenPhoneE164(phoneRaw)
   if (!phone) {
     throw new Error('invalid_phone')
@@ -48,7 +48,7 @@ export async function resolveCitizenForWorkerIntake(
     throw new Error('invalid_name')
   }
 
-  const { data: identities, error: lookupErr } = await supabase
+  const { data: identities, error: lookupErr } = await dbClient
     .from('citizen_channel_identities')
     .select('citizen_id')
     .or(`phone.eq.${phone},channel_user_id.eq.${phone}`)
@@ -59,7 +59,7 @@ export async function resolveCitizenForWorkerIntake(
 
   for (const ident of identities ?? []) {
     const citizenId = ident.citizen_id as string
-    const { data: citizen } = await supabase
+    const { data: citizen } = await dbClient
       .from('citizens')
       .select('id, verified, display_name')
       .eq('id', citizenId)
@@ -70,13 +70,13 @@ export async function resolveCitizenForWorkerIntake(
 
     const now = new Date().toISOString()
     if (!citizen.display_name?.trim()) {
-      await supabase
+      await dbClient
         .from('citizens')
         .update({ display_name: name, updated_at: now })
         .eq('id', citizen.id)
     }
 
-    const { data: manualRow } = await supabase
+    const { data: manualRow } = await dbClient
       .from('citizen_channel_identities')
       .select('id')
       .eq('citizen_id', citizen.id)
@@ -85,12 +85,12 @@ export async function resolveCitizenForWorkerIntake(
       .maybeSingle()
 
     if (manualRow) {
-      await supabase
+      await dbClient
         .from('citizen_channel_identities')
         .update({ last_seen_at: now, phone })
         .eq('id', manualRow.id)
     } else {
-      await supabase.from('citizen_channel_identities').insert({
+      await dbClient.from('citizen_channel_identities').insert({
         citizen_id: citizen.id,
         channel: 'manual',
         channel_user_id: phone,
@@ -105,7 +105,7 @@ export async function resolveCitizenForWorkerIntake(
     }
   }
 
-  const { data: citizen, error: citizenError } = await supabase
+  const { data: citizen, error: citizenError } = await dbClient
     .from('citizens')
     .insert({
       organization_id: organizationId,
@@ -120,7 +120,7 @@ export async function resolveCitizenForWorkerIntake(
     throw new Error('Failed to create citizen: ' + (citizenError?.message ?? 'unknown'))
   }
 
-  const { error: idErr } = await supabase.from('citizen_channel_identities').insert({
+  const { error: idErr } = await dbClient.from('citizen_channel_identities').insert({
     citizen_id: citizen.id,
     channel: 'manual',
     channel_user_id: phone,
@@ -145,10 +145,10 @@ export async function upsertCitizenFromTelegram(
   displayName: string | undefined,
   phone: string | undefined,
 ): Promise<UpsertCitizenResult> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
   // Check if channel identity exists
-  const { data: existing } = await supabase
+  const { data: existing } = await dbClient
     .from('citizen_channel_identities')
     .select('citizen_id')
     .eq('channel', 'telegram')
@@ -157,7 +157,7 @@ export async function upsertCitizenFromTelegram(
 
   if (existing) {
     // Update last seen
-    await supabase
+    await dbClient
       .from('citizen_channel_identities')
       .update({ last_seen_at: new Date().toISOString() })
       .eq('channel', 'telegram')
@@ -167,7 +167,7 @@ export async function upsertCitizenFromTelegram(
   }
 
   // Create new citizen record
-  const { data: citizen, error: citizenError } = await supabase
+  const { data: citizen, error: citizenError } = await dbClient
     .from('citizens')
     .insert({
       organization_id: organizationId,
@@ -182,7 +182,7 @@ export async function upsertCitizenFromTelegram(
   }
 
   // Create channel identity
-  await supabase.from('citizen_channel_identities').insert({
+  await dbClient.from('citizen_channel_identities').insert({
     citizen_id: citizen.id,
     channel: 'telegram',
     channel_user_id: telegramUserId,
@@ -198,10 +198,10 @@ export async function upsertCitizenFromWhatsApp(
   phoneE164: string,
   displayName?: string,
 ): Promise<UpsertCitizenResult> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const channelUserId = phoneE164.startsWith('+') ? phoneE164 : `+${phoneE164.replace(/\D/g, '')}`
 
-  const { data: existing } = await supabase
+  const { data: existing } = await dbClient
     .from('citizen_channel_identities')
     .select('citizen_id')
     .eq('channel', 'whatsapp')
@@ -210,13 +210,13 @@ export async function upsertCitizenFromWhatsApp(
 
   if (existing) {
     const now = new Date().toISOString()
-    await supabase
+    await dbClient
       .from('citizen_channel_identities')
       .update({ last_seen_at: now })
       .eq('channel', 'whatsapp')
       .eq('channel_user_id', channelUserId)
 
-    await supabase
+    await dbClient
       .from('citizens')
       .update({ verified: true, updated_at: now })
       .eq('id', existing.citizen_id)
@@ -224,7 +224,7 @@ export async function upsertCitizenFromWhatsApp(
     return { citizenId: existing.citizen_id, isNew: false }
   }
 
-  const { data: citizen, error: citizenError } = await supabase
+  const { data: citizen, error: citizenError } = await dbClient
     .from('citizens')
     .insert({
       organization_id: organizationId,
@@ -239,7 +239,7 @@ export async function upsertCitizenFromWhatsApp(
     throw new Error('Failed to create citizen: ' + citizenError?.message)
   }
 
-  await supabase.from('citizen_channel_identities').insert({
+  await dbClient.from('citizen_channel_identities').insert({
     citizen_id: citizen.id,
     channel: 'whatsapp',
     channel_user_id: channelUserId,
@@ -256,10 +256,10 @@ export async function getOrCreateConversation(
   channelUserId: string,
   citizenId: string,
 ): Promise<{ conversationId: string; isNew: boolean; ticketId: string | null }> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
   // Check for active conversation (not completed/abandoned)
-  const { data: existing } = await supabase
+  const { data: existing } = await dbClient
     .from('channel_conversations')
     .select('id, ticket_id')
     .eq('channel', channel)
@@ -272,7 +272,7 @@ export async function getOrCreateConversation(
 
   if (existing) {
     // Update last activity
-    await supabase
+    await dbClient
       .from('channel_conversations')
       .update({ last_activity_at: new Date().toISOString() })
       .eq('id', existing.id)
@@ -281,7 +281,7 @@ export async function getOrCreateConversation(
   }
 
   // Create new conversation
-  const { data: conv, error } = await supabase
+  const { data: conv, error } = await dbClient
     .from('channel_conversations')
     .insert({
       organization_id: organizationId,

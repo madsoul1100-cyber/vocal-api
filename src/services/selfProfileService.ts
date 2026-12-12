@@ -32,7 +32,7 @@ type Failure = { error: string; status: number }
 
 /**
  * Signed URLs live for 1 h; reuse one for 10 min per photo so `GET /me` (called often)
- * does not re-sign (a network round trip on Supabase) every time.
+ * does not re-sign on every call.
  */
 const SIGNED_URL_CACHE_MS = 10 * 60_000
 const signedUrlCache = new Map<string, { url: string; expiresAt: number }>()
@@ -79,7 +79,7 @@ async function writeAudit(
       old_value_json: oldValue,
       new_value_json: newValue,
     })
-    // supabase-js reports failures through `error` instead of throwing.
+    // The query client reports failures through `error` instead of throwing.
     if (error) console.error('[selfProfile] audit insert failed', error)
   } catch (err) {
     // Auditing must never fail the user's edit.

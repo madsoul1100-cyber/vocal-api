@@ -1,60 +1,31 @@
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 
 const WORKER_FILED_TICKET_EVENT = 'worker_filed_ticket'
 const ACTIVE_ASSIGNMENT_STATUSES = new Set(['accepted', 'force_assigned'])
 
 export async function resolveWorkerFiledByUserId(ticketId: string): Promise<string | null> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ actor_user_id: string | null }>(
-      `SELECT actor_user_id FROM audit_logs
+  const res = await dbQuery<{ actor_user_id: string | null }>(
+    `SELECT actor_user_id FROM audit_logs
        WHERE entity_type = 'ticket' AND entity_id = $1 AND event_type = $2
        ORDER BY created_at ASC
        LIMIT 1`,
-      [ticketId, WORKER_FILED_TICKET_EVENT],
-    )
-    return res.rows[0]?.actor_user_id ?? null
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('audit_logs')
-    .select('actor_user_id')
-    .eq('entity_type', 'ticket')
-    .eq('entity_id', ticketId)
-    .eq('event_type', WORKER_FILED_TICKET_EVENT)
-    .order('created_at', { ascending: true })
-    .limit(1)
-    .maybeSingle()
-
-  return (data?.actor_user_id as string | null) ?? null
+    [ticketId, WORKER_FILED_TICKET_EVENT],
+  )
+  return res.rows[0]?.actor_user_id ?? null
 }
 
 async function hasActiveWorkerAssignment(
   ticketId: string,
   workerId: string,
 ): Promise<boolean> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ status: string }>(
-      `SELECT status FROM ticket_assignments
+  const res = await dbQuery<{ status: string }>(
+    `SELECT status FROM ticket_assignments
        WHERE ticket_id = $1 AND worker_user_id = $2 AND is_current = true
        LIMIT 1`,
-      [ticketId, workerId],
-    )
-    const status = res.rows[0]?.status
-    return !!status && ACTIVE_ASSIGNMENT_STATUSES.has(status)
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('ticket_assignments')
-    .select('status')
-    .eq('ticket_id', ticketId)
-    .eq('worker_user_id', workerId)
-    .eq('is_current', true)
-    .maybeSingle()
-
-  return !!data?.status && ACTIVE_ASSIGNMENT_STATUSES.has(data.status as string)
+    [ticketId, workerId],
+  )
+  const status = res.rows[0]?.status
+  return !!status && ACTIVE_ASSIGNMENT_STATUSES.has(status)
 }
 
 /**

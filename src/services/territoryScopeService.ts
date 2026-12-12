@@ -2,8 +2,7 @@
  * District-leader territory scoping for cascade pickers (Workers + Dashboard filters).
  */
 
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import {
   getTerritoryDescendantIds,
   loadOrgTerritoryRowsCached,
@@ -19,31 +18,14 @@ export async function loadUserTerritoryScopeIds(
   orgId: string,
   userId: string,
 ): Promise<Set<string>> {
-  let assigned: string[] = []
-
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ territory_id: string }>(
-      `SELECT ut.territory_id
+  const res = await dbQuery<{ territory_id: string }>(
+    `SELECT ut.territory_id
        FROM user_territories ut
        INNER JOIN users u ON u.id = ut.user_id
        WHERE u.id = $1 AND u.organization_id = $2`,
-      [userId, orgId],
-    )
-    assigned = res.rows.map((r) => r.territory_id)
-  } else {
-    const supabase = createDbClient()
-    const { data } = await supabase
-      .from('user_territories')
-      .select('territory_id, users!inner(organization_id)')
-      .eq('user_id', userId)
-    assigned = (data ?? [])
-      .filter((row) => {
-        const users = row.users as { organization_id?: string } | { organization_id?: string }[]
-        const u = Array.isArray(users) ? users[0] : users
-        return u?.organization_id === orgId
-      })
-      .map((row) => row.territory_id as string)
-  }
+    [userId, orgId],
+  )
+  const assigned = res.rows.map((r) => r.territory_id)
 
   const scope = new Set<string>()
   for (const tid of assigned) {

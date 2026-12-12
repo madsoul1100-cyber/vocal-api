@@ -29,8 +29,8 @@ export function shouldFetchAiSuggestion(
 async function fetchPendingAiSuggestionRow(
   ticketId: string,
 ): Promise<AiTicketSuggestion | null> {
-  const supabase = createDbClient()
-  const { data, error } = await supabase
+  const dbClient = createDbClient()
+  const { data, error } = await dbClient
     .from('ai_ticket_suggestions')
     .select('*')
     .eq('ticket_id', ticketId)
@@ -52,9 +52,9 @@ async function fetchPendingAiSuggestionRow(
 export async function getPendingAiSuggestion(
   ticketId: string,
 ): Promise<AiTicketSuggestion | null> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: ticket, error: ticketErr } = await supabase
+  const { data: ticket, error: ticketErr } = await dbClient
     .from('tickets')
     .select('needs_triage, organization_id, original_issue_text')
     .eq('id', ticketId)
@@ -96,9 +96,9 @@ export async function confirmAiSuggestion(
     return { ok: false as const, status: 403, error: 'Forbidden — central support or super admin only' }
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: ticket, error: ticketErr } = await supabase
+  const { data: ticket, error: ticketErr } = await dbClient
     .from('tickets')
     .select(
       'id, organization_id, title, normalized_summary, severity, department, category_id, subcategory_id, needs_triage, stage, sub_status',
@@ -111,7 +111,7 @@ export async function confirmAiSuggestion(
     return { ok: false as const, status: 404, error: 'Ticket not found' }
   }
 
-  const { data: suggestion, error: sugErr } = await supabase
+  const { data: suggestion, error: sugErr } = await dbClient
     .from('ai_ticket_suggestions')
     .select('*')
     .eq('id', suggestionId)
@@ -158,7 +158,7 @@ export async function confirmAiSuggestion(
     if (resolved) patch.category_id = resolved.id
   }
 
-  const { error: updateErr } = await supabase.from('tickets').update(patch).eq('id', ticketId)
+  const { error: updateErr } = await dbClient.from('tickets').update(patch).eq('id', ticketId)
 
   if (updateErr) {
     console.error('[confirmAiSuggestion] ticket update', updateErr)
@@ -171,7 +171,7 @@ export async function confirmAiSuggestion(
   }
 
   // Confirm chosen row and any other pending rows (e.g. from --force backfills).
-  const { error: confirmErr } = await supabase
+  const { error: confirmErr } = await dbClient
     .from('ai_ticket_suggestions')
     .update({
       confirmed: true,
@@ -186,7 +186,7 @@ export async function confirmAiSuggestion(
     return { ok: false as const, status: 500, error: confirmErr.message }
   }
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'ai_suggestions_confirmed',
     entity_type: 'ticket',
@@ -201,7 +201,7 @@ export async function confirmAiSuggestion(
     },
   })
 
-  const { data: refreshed, error: refreshErr } = await supabase
+  const { data: refreshed, error: refreshErr } = await dbClient
     .from('tickets')
     .select(`
       *,

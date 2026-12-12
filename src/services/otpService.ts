@@ -94,9 +94,9 @@ async function findStaffUserByPhone(
   normalizedPhone: string,
   phoneRaw: string,
 ): Promise<Record<string, unknown> | null> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
-  const { data: exact } = await supabase
+  const { data: exact } = await dbClient
     .from('users')
     .select(USER_OTP_SELECT)
     .eq('phone', normalizedPhone)
@@ -113,7 +113,7 @@ async function findStaffUserByPhone(
   ])
   for (const variant of variants) {
     if (!variant) continue
-    const { data } = await supabase
+    const { data } = await dbClient
       .from('users')
       .select(USER_OTP_SELECT)
       .eq('phone', variant)
@@ -121,7 +121,7 @@ async function findStaffUserByPhone(
     if (data) return data as Record<string, unknown>
   }
 
-  const { data: rows } = await supabase
+  const { data: rows } = await dbClient
     .from('users')
     .select(USER_OTP_SELECT)
     .not('phone', 'is', null)
@@ -138,10 +138,10 @@ async function lookupStaffUserForOtp(ident: OtpStaffIdentifier): Promise<StaffOt
   if (!parsed.ok) return parsed
 
   const { emailRaw, phoneRaw, normalizedEmail, normalizedPhone } = parsed
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
 
   if (normalizedEmail && normalizedPhone) {
-    const { data: user } = await supabase
+    const { data: user } = await dbClient
       .from('users')
       .select(USER_OTP_SELECT)
       .eq('email', normalizedEmail)
@@ -173,7 +173,7 @@ async function lookupStaffUserForOtp(ident: OtpStaffIdentifier): Promise<StaffOt
   }
 
   if (normalizedEmail) {
-    const { data: user } = await supabase
+    const { data: user } = await dbClient
       .from('users')
       .select(USER_OTP_SELECT)
       .eq('email', normalizedEmail)
@@ -188,7 +188,7 @@ async function lookupStaffUserForOtp(ident: OtpStaffIdentifier): Promise<StaffOt
 
   const user = await findStaffUserByPhone(normalizedPhone!, phoneRaw)
   if (!user) {
-    const { data: rows } = await supabase.from('users').select(USER_OTP_SELECT).not('phone', 'is', null)
+    const { data: rows } = await dbClient.from('users').select(USER_OTP_SELECT).not('phone', 'is', null)
     const matches = (rows ?? []).filter((row) =>
       phonesMatch((row as { phone?: string | null }).phone, phoneRaw),
     )
@@ -280,7 +280,7 @@ export async function requestStaffOtp(args: {
     return { ok: false, error: parsedIdent.error, status: parsedIdent.status }
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const userId = user.id as string
   const accountEmail = typeof user.email === 'string' ? normalizeEmail(user.email) : ''
   const accountPhoneRaw = typeof user.phone === 'string' ? user.phone.trim() : ''
@@ -298,7 +298,7 @@ export async function requestStaffOtp(args: {
   const channelPreference =
     phoneRaw && !emailRaw ? ('sms_first' as const) : emailRaw && !phoneRaw ? ('email_first' as const) : undefined
 
-  const recent = await supabase
+  const recent = await dbClient
     .from('staff_auth_otps')
     .select('created_at')
     .eq('user_id', userId)
@@ -315,7 +315,7 @@ export async function requestStaffOtp(args: {
     }
   }
 
-  await supabase
+  await dbClient
     .from('staff_auth_otps')
     .update({ consumed_at: new Date().toISOString() })
     .eq('user_id', userId)
@@ -340,7 +340,7 @@ export async function requestStaffOtp(args: {
 
   const { channel, destination, provider, dev_code } = delivery.result
 
-  const { error: insertErr } = await supabase.from('staff_auth_otps').insert({
+  const { error: insertErr } = await dbClient.from('staff_auth_otps').insert({
     user_id: userId,
     purpose: args.purpose,
     channel,
@@ -393,10 +393,10 @@ export async function verifyStaffOtp(args: {
     return { ok: false, error: 'Invalid verification code', status: 400 }
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const userId = user.id as string
 
-  const { data: row } = await supabase
+  const { data: row } = await dbClient
     .from('staff_auth_otps')
     .select('id, code_hash, expires_at, attempt_count, consumed_at')
     .eq('user_id', userId)
@@ -425,11 +425,11 @@ export async function verifyStaffOtp(args: {
 
   const valid = await verifyPassword(code, row.code_hash as string)
   if (!valid) {
-    await supabase.from('staff_auth_otps').update({ attempt_count: attempts }).eq('id', row.id)
+    await dbClient.from('staff_auth_otps').update({ attempt_count: attempts }).eq('id', row.id)
     return { ok: false, error: 'Invalid verification code', status: 401 }
   }
 
-  await supabase
+  await dbClient
     .from('staff_auth_otps')
     .update({ consumed_at: new Date().toISOString(), attempt_count: attempts })
     .eq('id', row.id)

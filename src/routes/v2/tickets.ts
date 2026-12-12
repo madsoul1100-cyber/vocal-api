@@ -310,7 +310,7 @@ router.post(
   res.status(201).json({ ok: true, ...result.result })
 })
 
-/** Stream attachment bytes (local disk / S3 / Supabase). Use `preview_url` from list when on RDS without S3. */
+/** Stream attachment bytes (local disk / S3). Use `preview_url` from list when on RDS without S3. */
 router.get('/:id/attachments/:attachmentId/media', requireAuth, async (req, res) => {
   const user = (req as typeof req & { vocalUser: Awaited<ReturnType<typeof getCurrentVocalUser>> })
     .vocalUser
@@ -538,8 +538,8 @@ router.get('/:id/ai-suggestion', requireAuth, async (req, res) => {
   }
 
   const ticketId = String(req.params.id)
-  const supabase = createDbClient()
-  const { data: ticket, error: ticketErr } = await supabase
+  const dbClient = createDbClient()
+  const { data: ticket, error: ticketErr } = await dbClient
     .from('tickets')
     .select('id')
     .eq('id', ticketId)
@@ -564,8 +564,8 @@ router.get('/:id', requireAuth, async (req, res) => {
   const user = (req as typeof req & { vocalUser: Awaited<ReturnType<typeof getCurrentVocalUser>> })
     .vocalUser
 
-  const supabase = createDbClient()
-  const { data, error } = await supabase
+  const dbClient = createDbClient()
+  const { data, error } = await dbClient
     .from('tickets')
     .select(`
       *,

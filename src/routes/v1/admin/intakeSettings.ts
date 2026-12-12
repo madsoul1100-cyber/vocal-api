@@ -52,8 +52,8 @@ router.post('/', requireAuth, async (req, res) => {
     return
   }
 
-  const supabase = createDbClient()
-  await supabase.from('audit_logs').insert({
+  const dbClient = createDbClient()
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'intake_version_changed',
     entity_type: 'organization_settings',

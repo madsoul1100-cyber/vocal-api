@@ -50,9 +50,9 @@ export async function resolveDevPinnedWorkerId(organizationId: string): Promise<
     return cachedWorkerIdByOrg.get(organizationId) ?? null
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const name = devOfferWorkerDisplayName()
-  const { data: rows } = await supabase
+  const { data: rows } = await dbClient
     .from('users')
     .select('id, full_name')
     .eq('organization_id', organizationId)
@@ -101,8 +101,8 @@ async function verifyGroundWorkerInOrg(
   userId: string,
   organizationId: string,
 ): Promise<boolean> {
-  const supabase = createDbClient()
-  const { data } = await supabase
+  const dbClient = createDbClient()
+  const { data } = await dbClient
     .from('users')
     .select('id')
     .eq('id', userId)

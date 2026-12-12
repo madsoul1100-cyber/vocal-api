@@ -99,8 +99,8 @@ async function main() {
     }
   }
 
-  const supabase = createDbClient()
-  const { count: workerTerritoryLinks } = await supabase
+  const dbClient = createDbClient()
+  const { count: workerTerritoryLinks } = await dbClient
     .from('user_territories')
     .select('id', { count: 'exact', head: true })
 

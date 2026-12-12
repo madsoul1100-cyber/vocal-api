@@ -269,8 +269,8 @@ export function parseWorkerFileTicketBody(body: Record<string, unknown>): {
 }
 
 async function loadWorkerTerritoryIds(userId: string): Promise<string[]> {
-  const supabase = createDbClient()
-  const { data } = await supabase
+  const dbClient = createDbClient()
+  const { data } = await dbClient
     .from('user_territories')
     .select('territory_id, is_primary')
     .eq('user_id', userId)
@@ -298,8 +298,8 @@ async function resolveTerritoryId(
   const privileged = !!roleName && PRIVILEGED_INTAKE_ROLES.has(roleName)
 
   if (requestedTerritoryId) {
-    const supabase = createDbClient()
-    const { data: territory } = await supabase
+    const dbClient = createDbClient()
+    const { data: territory } = await dbClient
       .from('territories')
       .select('id')
       .eq('id', requestedTerritoryId)
@@ -375,7 +375,7 @@ async function uploadIntakeAttachments(
   ticketId: string,
   files: Array<{ buffer: Buffer; originalname: string; mimetype: string }>,
 ): Promise<number> {
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   let attachmentCount = 0
 
   for (const file of files) {
@@ -389,7 +389,7 @@ async function uploadIntakeAttachments(
       })
       if (!stored) continue
 
-      const { error: insErr } = await supabase.from('ticket_attachments').insert({
+      const { error: insErr } = await dbClient.from('ticket_attachments').insert({
         ticket_id: ticketId,
         file_name: file.originalname,
         storage_path: stored.storage_path,
@@ -461,9 +461,9 @@ async function runWorkerIntakeCore(
     return { ok: false, status: 500, error: created.error ?? 'Ticket creation failed' }
   }
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const nowIso = new Date().toISOString()
-  await supabase
+  await dbClient
     .from('tickets')
     .update({
       citizen_identity_revealed_at: nowIso,
@@ -491,7 +491,7 @@ async function runWorkerIntakeCore(
     console.error('[fileTicketAsWorker] enrichTicketFromIssueText', err)
   })
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: organizationId,
     event_type: 'worker_filed_ticket',
     entity_type: 'ticket',

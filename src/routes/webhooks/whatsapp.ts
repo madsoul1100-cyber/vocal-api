@@ -103,7 +103,7 @@ router.post('/', async (req, res) => {
   }
 
   const t0 = Date.now()
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const channelUserId = parseWhatsAppUserId(body.From)
   const rawText = body.Body?.trim() || null
   const messageType = detectMessageType(body)
@@ -133,7 +133,7 @@ router.post('/', async (req, res) => {
       citizenId,
     )
 
-    const { data: conv } = await supabase
+    const { data: conv } = await dbClient
       .from('channel_conversations')
       .select('id, state, current_step, metadata_json')
       .eq('id', conversationId)
@@ -155,7 +155,7 @@ router.post('/', async (req, res) => {
     const currentStep: Step = (conv?.current_step as Step) || 'idle'
     const draft: Draft = metaJson.draft ?? {}
 
-    const { data: dup } = await supabase
+    const { data: dup } = await dbClient
       .from('channel_messages')
       .select('id')
       .eq('channel', 'whatsapp')
@@ -167,7 +167,7 @@ router.post('/', async (req, res) => {
         messageSid: body.MessageSid,
       })
     } else {
-      await supabase.from('channel_messages').insert({
+      await dbClient.from('channel_messages').insert({
         conversation_id: conversationId,
         organization_id: ORG_ID,
         channel: 'whatsapp',
@@ -201,7 +201,7 @@ router.post('/', async (req, res) => {
         conv?.current_step === 'post_ticket' ? 'post_ticket' : 'ai_intake'
       waLog('webhook.handler', 'dispatch AI intake', { messageSid: body.MessageSid, aiStep })
       await handleInboundMessageAi({
-        supabase,
+        dbClient,
         organizationId: ORG_ID,
         conversationId,
         citizenId,
@@ -222,7 +222,7 @@ router.post('/', async (req, res) => {
         step: currentStep,
       })
       await handleInboundMessage({
-        supabase,
+        dbClient,
         organizationId: ORG_ID,
         conversationId,
         citizenId,
@@ -233,7 +233,7 @@ router.post('/', async (req, res) => {
     }
 
     if (!dup) {
-      await supabase
+      await dbClient
         .from('channel_messages')
         .update({ processed: true })
         .eq('channel', 'whatsapp')
@@ -251,7 +251,7 @@ router.post('/', async (req, res) => {
       from: maskWhatsAppUserId(channelUserId),
       ms: Date.now() - t0,
     })
-    await supabase
+    await dbClient
       .from('audit_logs')
       .insert({
         organization_id: ORG_ID,

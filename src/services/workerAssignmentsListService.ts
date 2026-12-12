@@ -1,5 +1,4 @@
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import { PENDING_CLOSURE_SUB_STATUS } from '@/lib/ticketStatusCatalog.js'
 import { TICKETS_V2_SLA_AT_RISK_HOURS } from '@/services/ticketQueries.js'
 import {
@@ -370,26 +369,12 @@ async function loadCitizenPhones(
   const phoneMap: Record<string, string> = {}
   if (revealedIds.length === 0) return phoneMap
 
-  if (isPostgresMode()) {
-    const phones = await dbQuery<{ citizen_id: string; phone: string }>(
-      `SELECT citizen_id, phone FROM citizen_channel_identities
-       WHERE citizen_id = ANY($1::uuid[]) AND phone IS NOT NULL`,
-      [revealedIds],
-    )
-    for (const row of phones.rows) {
-      if (!phoneMap[row.citizen_id]) phoneMap[row.citizen_id] = row.phone
-    }
-    return phoneMap
-  }
-
-  const supabase = createDbClient()
-  const { data: identities } = await supabase
-    .from('citizen_channel_identities')
-    .select('citizen_id, phone')
-    .in('citizen_id', revealedIds)
-    .not('phone', 'is', null)
-
-  for (const row of identities ?? []) {
+  const phones = await dbQuery<{ citizen_id: string; phone: string }>(
+    `SELECT citizen_id, phone FROM citizen_channel_identities
+     WHERE citizen_id = ANY($1::uuid[]) AND phone IS NOT NULL`,
+    [revealedIds],
+  )
+  for (const row of phones.rows) {
     if (!phoneMap[row.citizen_id]) phoneMap[row.citizen_id] = row.phone
   }
   return phoneMap
@@ -405,31 +390,16 @@ async function loadCitizenDisplayNames(
   const nameMap: Record<string, string> = {}
   if (revealedIds.length === 0) return nameMap
 
-  if (isPostgresMode()) {
-    const names = await dbQuery<{ citizen_id: string; display_name: string | null }>(
-      `SELECT id AS citizen_id, display_name
-       FROM citizens
-       WHERE id = ANY($1::uuid[])
-         AND display_name IS NOT NULL`,
-      [revealedIds],
-    )
-    for (const row of names.rows) {
-      if (!nameMap[row.citizen_id] && row.display_name) nameMap[row.citizen_id] = row.display_name
-    }
-    return nameMap
+  const names = await dbQuery<{ citizen_id: string; display_name: string | null }>(
+    `SELECT id AS citizen_id, display_name
+     FROM citizens
+     WHERE id = ANY($1::uuid[])
+       AND display_name IS NOT NULL`,
+    [revealedIds],
+  )
+  for (const row of names.rows) {
+    if (!nameMap[row.citizen_id] && row.display_name) nameMap[row.citizen_id] = row.display_name
   }
-
-  const supabase = createDbClient()
-  const { data: identities } = await supabase
-    .from('citizens')
-    .select('id, display_name')
-    .in('id', revealedIds)
-    .not('display_name', 'is', null)
-
-  for (const row of identities ?? []) {
-    if (!nameMap[row.id] && row.display_name) nameMap[row.id] = row.display_name
-  }
-
   return nameMap
 }
 
@@ -438,26 +408,12 @@ async function loadRaisedCitizenPhones(citizenIds: string[]): Promise<Record<str
   const phoneMap: Record<string, string> = {}
   if (uniqueIds.length === 0) return phoneMap
 
-  if (isPostgresMode()) {
-    const phones = await dbQuery<{ citizen_id: string; phone: string }>(
-      `SELECT citizen_id, phone FROM citizen_channel_identities
-       WHERE citizen_id = ANY($1::uuid[]) AND phone IS NOT NULL`,
-      [uniqueIds],
-    )
-    for (const row of phones.rows) {
-      if (!phoneMap[row.citizen_id]) phoneMap[row.citizen_id] = row.phone
-    }
-    return phoneMap
-  }
-
-  const supabase = createDbClient()
-  const { data: identities } = await supabase
-    .from('citizen_channel_identities')
-    .select('citizen_id, phone')
-    .in('citizen_id', uniqueIds)
-    .not('phone', 'is', null)
-
-  for (const row of identities ?? []) {
+  const phones = await dbQuery<{ citizen_id: string; phone: string }>(
+    `SELECT citizen_id, phone FROM citizen_channel_identities
+     WHERE citizen_id = ANY($1::uuid[]) AND phone IS NOT NULL`,
+    [uniqueIds],
+  )
+  for (const row of phones.rows) {
     if (!phoneMap[row.citizen_id]) phoneMap[row.citizen_id] = row.phone
   }
   return phoneMap
@@ -468,29 +424,15 @@ async function loadRaisedCitizenDisplayNames(citizenIds: string[]): Promise<Reco
   const nameMap: Record<string, string> = {}
   if (uniqueIds.length === 0) return nameMap
 
-  if (isPostgresMode()) {
-    const names = await dbQuery<{ citizen_id: string; display_name: string | null }>(
-      `SELECT id AS citizen_id, display_name
-       FROM citizens
-       WHERE id = ANY($1::uuid[])
-         AND display_name IS NOT NULL`,
-      [uniqueIds],
-    )
-    for (const row of names.rows) {
-      if (!nameMap[row.citizen_id] && row.display_name) nameMap[row.citizen_id] = row.display_name
-    }
-    return nameMap
-  }
-
-  const supabase = createDbClient()
-  const { data: citizens } = await supabase
-    .from('citizens')
-    .select('id, display_name')
-    .in('id', uniqueIds)
-    .not('display_name', 'is', null)
-
-  for (const row of citizens ?? []) {
-    if (!nameMap[row.id] && row.display_name) nameMap[row.id] = row.display_name
+  const names = await dbQuery<{ citizen_id: string; display_name: string | null }>(
+    `SELECT id AS citizen_id, display_name
+     FROM citizens
+     WHERE id = ANY($1::uuid[])
+       AND display_name IS NOT NULL`,
+    [uniqueIds],
+  )
+  for (const row of names.rows) {
+    if (!nameMap[row.citizen_id] && row.display_name) nameMap[row.citizen_id] = row.display_name
   }
   return nameMap
 }
@@ -771,218 +713,6 @@ async function listOwnedTicketsPg(
   }
 }
 
-function normalizeTicketJoin(raw: unknown): Record<string, unknown> | null {
-  if (!raw) return null
-  if (Array.isArray(raw)) return (raw[0] as Record<string, unknown>) ?? null
-  return raw as Record<string, unknown>
-}
-
-async function listOfferedSupabase(
-  workerId: string,
-  opts: WorkerAssignmentsListOptions,
-): Promise<WorkerAssignmentsListResult> {
-  const supabase = createDbClient()
-  const nowISO = new Date().toISOString()
-
-  let query = supabase
-    .from('ticket_assignments')
-    .select(
-      `
-      id, offered_at, expires_at,
-      tickets(
-        id, ticket_number, title, original_issue_text,
-        location_text, latitude, longitude, severity, stage, sub_status,
-        accepted_at, first_contacted_at, updated_at,
-        sla_first_contact_due_at, sla_resolution_due_at,
-        citizen_id, citizen_identity_revealed_at, critical_flag,
-        category:issue_categories!tickets_category_id_fkey(id, name)
-      )
-    `,
-      { count: 'exact' },
-    )
-    .eq('worker_user_id', workerId)
-    .eq('is_current', true)
-    .eq('status', 'offered')
-    .gt('expires_at', nowISO)
-
-  if (opts.severity) query = query.eq('tickets.severity', opts.severity)
-  if (opts.subStatus) query = query.eq('tickets.sub_status', opts.subStatus)
-  if (opts.critical === true) query = query.eq('tickets.critical_flag', true)
-  else if (opts.critical === false) query = query.eq('tickets.critical_flag', false)
-  if (opts.slaBreached === true) query = query.eq('tickets.sla_breached_flag', true)
-  else if (opts.slaBreached === false) query = query.eq('tickets.sla_breached_flag', false)
-
-  if (opts.keyword) {
-    const k = opts.keyword
-    query = query.or(
-      `title.ilike.%${k}%,original_issue_text.ilike.%${k}%,ticket_number.ilike.%${k}%,location_text.ilike.%${k}%`,
-      { foreignTable: 'tickets' },
-    )
-  }
-
-  const ascending = opts.order === 'asc'
-  if (opts.sort === 'expires_at') {
-    query = query.order('expires_at', { ascending })
-  } else if (opts.sort === 'offered_at') {
-    query = query.order('offered_at', { ascending })
-  }
-
-  const from = opts.offset
-  const to = opts.offset + opts.limit - 1
-  query = query.range(from, to)
-
-  const { data, count, error } = await query
-  if (error) throw new Error(error.message)
-
-  const rows = (data ?? []).map((raw) => {
-    const ticket = normalizeTicketJoin((raw as { tickets?: unknown }).tickets)
-    return { raw, ticket }
-  })
-
-  const phoneMap = await loadCitizenPhones(
-    rows.map((r) => (r.ticket ?? {}) as { citizen_id: string | null; citizen_identity_revealed_at: string | null }),
-  )
-  const nameMap = await loadCitizenDisplayNames(
-    rows.map((r) => (r.ticket ?? {}) as { citizen_id: string | null; citizen_identity_revealed_at: string | null }),
-  )
-
-  const ticketIds = rows.map((r) => (r.ticket ? String(r.ticket.id) : '')).filter(Boolean)
-  const aiLabels = await loadAiSuggestedCategoryLabels(ticketIds)
-
-  const items: WorkerOfferedListItem[] = rows.map(({ raw, ticket }) => {
-    if (!ticket) {
-      return {
-        id: raw.id as string,
-        offered_at: raw.offered_at as string,
-        expires_at: raw.expires_at as string,
-        ticket: null,
-      }
-    }
-    const cat = normalizeTicketJoin(ticket.category)
-    const ticketId = String(ticket.id)
-    const category = resolveOfferCategory(
-      ticketId,
-      cat?.id as string | null,
-      (cat?.name as string | null) ?? null,
-      aiLabels,
-    )
-    const mapped = mapTicketRow(ticket, phoneMap, nameMap, false)
-    return {
-      id: raw.id as string,
-      offered_at: raw.offered_at as string,
-      expires_at: raw.expires_at as string,
-      ticket: {
-        ...mapped,
-        critical_flag: ticket.critical_flag === true,
-        category,
-        category_name: categoryNameFromOfferCategory(category),
-      },
-    }
-  })
-
-  const total = count ?? 0
-  return {
-    bucket: 'offered',
-    items,
-    pagination: buildPagination(opts.offset, opts.limit, total),
-    filters: filtersEcho('offered', opts),
-  }
-}
-
-async function listOwnedTicketsSupabase(
-  workerId: string,
-  bucket: 'active' | 'closed',
-  opts: WorkerAssignmentsListOptions,
-): Promise<WorkerAssignmentsListResult> {
-  const supabase = createDbClient()
-
-  let query = supabase
-    .from('tickets')
-    .select(
-      `id, ticket_number, title, original_issue_text, location_text, latitude, longitude,
-       severity, stage, sub_status, accepted_at, first_contacted_at, updated_at,
-       closed_at, outcome, sla_first_contact_due_at, sla_resolution_due_at,
-       citizen_id, citizen_identity_revealed_at, critical_flag, sla_breached_flag,
-       created_at,
-       category:issue_categories!tickets_category_id_fkey(id, name)`,
-      { count: 'exact' },
-    )
-    .eq('owner_user_id', workerId)
-
-  if (bucket === 'active') {
-    query = query
-      .in('stage', ['in_progress', 'on_hold'])
-      .neq('sub_status', 'assigned_awaiting_acceptance')
-      .neq('sub_status', PENDING_CLOSURE_SUB_STATUS)
-  } else {
-    query = query.or(`stage.eq.closed,sub_status.eq.${PENDING_CLOSURE_SUB_STATUS}`)
-  }
-
-  if (opts.severity) query = query.eq('severity', opts.severity)
-  if (opts.subStatus) query = query.eq('sub_status', opts.subStatus)
-  if (opts.critical === true) query = query.eq('critical_flag', true)
-  else if (opts.critical === false) query = query.eq('critical_flag', false)
-  if (opts.slaBreached === true) query = query.eq('sla_breached_flag', true)
-  else if (opts.slaBreached === false) query = query.eq('sla_breached_flag', false)
-
-  if (opts.keyword) {
-    const k = opts.keyword
-    query = query.or(
-      `title.ilike.%${k}%,original_issue_text.ilike.%${k}%,ticket_number.ilike.%${k}%,location_text.ilike.%${k}%`,
-    )
-  }
-
-  const ascending = opts.order === 'asc'
-  const sortCol =
-    opts.sort === 'closed_at'
-      ? 'closed_at'
-      : opts.sort === 'updated_at'
-        ? 'updated_at'
-        : opts.sort === 'created_at'
-          ? 'created_at'
-          : 'accepted_at'
-
-  query = query.order(sortCol, { ascending, nullsFirst: false })
-
-  const from = opts.offset
-  const to = opts.offset + opts.limit - 1
-  query = query.range(from, to)
-
-  const { data, count, error } = await query
-  if (error) throw new Error(error.message)
-
-  const phoneMap = await loadCitizenPhones(data ?? [])
-  const nameMap = await loadCitizenDisplayNames(data ?? [])
-  const ticketIds = (data ?? []).map((r) => String((r as { id: string }).id))
-  const aiLabels = await loadAiSuggestedCategoryLabels(ticketIds)
-  const items =
-    bucket === 'active'
-      ? (data ?? []).map((row) => {
-          const r = row as Record<string, unknown>
-          const cat = normalizeTicketJoin(r.category)
-          const mapped = mapActiveTicketRow(
-            {
-              ...r,
-              category_id: cat?.id,
-              category_name: cat?.name,
-            },
-            phoneMap,
-            nameMap,
-            aiLabels,
-          )
-          return mapped
-        })
-      : (data ?? []).map((row) => mapTicketRow(row as Record<string, unknown>, phoneMap, nameMap, true))
-
-  const total = count ?? 0
-  return {
-    bucket,
-    items,
-    pagination: buildPagination(opts.offset, opts.limit, total),
-    filters: filtersEcho(bucket, opts),
-  }
-}
-
 function raisedTicketsJoinSql(workerIdParam = '$1'): string {
   return `INNER JOIN audit_logs al ON al.entity_id = t.id
     AND al.entity_type = 'ticket'
@@ -996,28 +726,15 @@ async function loadTicketsWithActiveWorkerAssignment(
 ): Promise<Set<string>> {
   if (ticketIds.length === 0) return new Set()
 
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ ticket_id: string }>(
-      `SELECT ticket_id FROM ticket_assignments
-       WHERE worker_user_id = $1
-         AND is_current = true
-         AND status IN ('accepted', 'force_assigned')
-         AND ticket_id = ANY($2::uuid[])`,
-      [workerId, ticketIds],
-    )
-    return new Set(res.rows.map((r) => r.ticket_id))
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('ticket_assignments')
-    .select('ticket_id')
-    .eq('worker_user_id', workerId)
-    .eq('is_current', true)
-    .in('status', ['accepted', 'force_assigned'])
-    .in('ticket_id', ticketIds)
-
-  return new Set((data ?? []).map((r) => r.ticket_id as string))
+  const res = await dbQuery<{ ticket_id: string }>(
+    `SELECT ticket_id FROM ticket_assignments
+     WHERE worker_user_id = $1
+       AND is_current = true
+       AND status IN ('accepted', 'force_assigned')
+       AND ticket_id = ANY($2::uuid[])`,
+    [workerId, ticketIds],
+  )
+  return new Set(res.rows.map((r) => r.ticket_id))
 }
 
 function canUpdateRaisedTicket(
@@ -1095,113 +812,14 @@ async function listRaisedPg(
   }
 }
 
-async function listRaisedSupabase(
-  workerId: string,
-  opts: WorkerAssignmentsListOptions,
-): Promise<WorkerAssignmentsListResult> {
-  const supabase = createDbClient()
-  const ascending = opts.order === 'asc'
-
-  const { data: audits, count, error: auditErr } = await supabase
-    .from('audit_logs')
-    .select('entity_id', { count: 'exact' })
-    .eq('actor_user_id', workerId)
-    .eq('event_type', WORKER_FILED_TICKET_EVENT)
-    .eq('entity_type', 'ticket')
-    .order('created_at', { ascending })
-    .range(opts.offset, opts.offset + opts.limit - 1)
-
-  if (auditErr) throw new Error(auditErr.message)
-
-  const ticketIds = (audits ?? []).map((a) => a.entity_id as string).filter(Boolean)
-  if (ticketIds.length === 0) {
-    return {
-      bucket: 'raised',
-      items: [],
-      pagination: buildPagination(opts.offset, opts.limit, count ?? 0),
-      filters: filtersEcho('raised', opts),
-    }
-  }
-
-  let query = supabase
-    .from('tickets')
-    .select(
-      `id, ticket_number, title, original_issue_text, location_text, latitude, longitude,
-       severity, stage, sub_status, accepted_at, first_contacted_at, updated_at,
-       closed_at, outcome, sla_first_contact_due_at, sla_resolution_due_at,
-       citizen_id, citizen_identity_revealed_at, critical_flag, sla_breached_flag,
-       needs_triage, created_at, owner_user_id,
-       category:issue_categories!tickets_category_id_fkey(id, name)`,
-    )
-    .in('id', ticketIds)
-
-  if (opts.severity) query = query.eq('severity', opts.severity)
-  if (opts.subStatus) query = query.eq('sub_status', opts.subStatus)
-  if (opts.critical === true) query = query.eq('critical_flag', true)
-  else if (opts.critical === false) query = query.eq('critical_flag', false)
-  if (opts.slaBreached === true) query = query.eq('sla_breached_flag', true)
-  else if (opts.slaBreached === false) query = query.eq('sla_breached_flag', false)
-
-  if (opts.keyword) {
-    const k = opts.keyword
-    query = query.or(
-      `title.ilike.%${k}%,original_issue_text.ilike.%${k}%,ticket_number.ilike.%${k}%,location_text.ilike.%${k}%`,
-    )
-  }
-
-  const { data, error } = await query
-  if (error) throw new Error(error.message)
-
-  const ticketById = new Map(
-    (data ?? []).map((row) => [String((row as { id: string }).id), row as Record<string, unknown>]),
-  )
-  const orderedRows = ticketIds
-    .map((id) => ticketById.get(id))
-    .filter((row): row is Record<string, unknown> => !!row)
-
-  const citizenIds = orderedRows
-    .map((r) => r.citizen_id as string | null)
-    .filter((id): id is string => !!id)
-  const phoneMap = await loadRaisedCitizenPhones(citizenIds)
-  const nameMap = await loadRaisedCitizenDisplayNames(citizenIds)
-  const aiLabels = await loadAiSuggestedCategoryLabels(orderedRows.map((r) => String(r.id)))
-  const activelyAssigned = await loadTicketsWithActiveWorkerAssignment(workerId, ticketIds)
-  const items = orderedRows.map((row) => {
-    const cat = normalizeTicketJoin(row.category)
-    return mapRaisedTicketRow(
-      {
-        ...row,
-        category_id: cat?.id,
-        category_name: cat?.name,
-      },
-      phoneMap,
-      nameMap,
-      aiLabels,
-      canUpdateRaisedTicket(workerId, row, activelyAssigned),
-    )
-  })
-
-  return {
-    bucket: 'raised',
-    items,
-    pagination: buildPagination(opts.offset, opts.limit, count ?? 0),
-    filters: filtersEcho('raised', opts),
-  }
-}
-
 export async function listWorkerAssignmentsV2(
   workerId: string,
   bucket: WorkerAssignmentBucket,
   opts: WorkerAssignmentsListOptions,
 ): Promise<WorkerAssignmentsListResult> {
-  if (isPostgresMode()) {
-    if (bucket === 'offered') return listOfferedPg(workerId, opts)
-    if (bucket === 'raised') return listRaisedPg(workerId, opts)
-    return listOwnedTicketsPg(workerId, bucket, opts)
-  }
-  if (bucket === 'offered') return listOfferedSupabase(workerId, opts)
-  if (bucket === 'raised') return listRaisedSupabase(workerId, opts)
-  return listOwnedTicketsSupabase(workerId, bucket, opts)
+  if (bucket === 'offered') return listOfferedPg(workerId, opts)
+  if (bucket === 'raised') return listRaisedPg(workerId, opts)
+  return listOwnedTicketsPg(workerId, bucket, opts)
 }
 
 async function countOfferedPg(workerId: string): Promise<number> {
@@ -1248,64 +866,19 @@ async function countRaisedPg(workerId: string): Promise<number> {
 }
 
 export async function getWorkerAssignmentsSummary(workerId: string): Promise<WorkerAssignmentsSummary> {
-  if (isPostgresMode()) {
-    const [offered, active, closed, raised] = await Promise.all([
-      countOfferedPg(workerId),
-      countActivePg(workerId),
-      countClosedPg(workerId),
-      countRaisedPg(workerId),
-    ])
-    const userRes = await dbQuery<{ metadata_json: Record<string, unknown> | null }>(
-      `SELECT metadata_json FROM users WHERE id = $1`,
-      [workerId],
-    )
-    const meta = userRes.rows[0]?.metadata_json
-    return {
-      counts: { offered, active, closed, raised },
-      telegramLinked: typeof meta?.telegram_chat_id === 'number',
-    }
-  }
-
-  const supabase = createDbClient()
-  const nowISO = new Date().toISOString()
-
-  const [offeredRes, activeRes, closedRes, raisedRes, userRes] = await Promise.all([
-    supabase
-      .from('ticket_assignments')
-      .select('id', { count: 'exact', head: true })
-      .eq('worker_user_id', workerId)
-      .eq('is_current', true)
-      .eq('status', 'offered')
-      .gt('expires_at', nowISO),
-    supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('owner_user_id', workerId)
-      .in('stage', ['in_progress', 'on_hold'])
-      .neq('sub_status', 'assigned_awaiting_acceptance')
-      .neq('sub_status', PENDING_CLOSURE_SUB_STATUS),
-    supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('owner_user_id', workerId)
-      .or(`stage.eq.closed,sub_status.eq.${PENDING_CLOSURE_SUB_STATUS}`),
-    supabase
-      .from('audit_logs')
-      .select('id', { count: 'exact', head: true })
-      .eq('actor_user_id', workerId)
-      .eq('event_type', WORKER_FILED_TICKET_EVENT)
-      .eq('entity_type', 'ticket'),
-    supabase.from('users').select('metadata_json').eq('id', workerId).single(),
+  const [offered, active, closed, raised] = await Promise.all([
+    countOfferedPg(workerId),
+    countActivePg(workerId),
+    countClosedPg(workerId),
+    countRaisedPg(workerId),
   ])
-
-  const meta = userRes.data?.metadata_json as Record<string, unknown> | null
+  const userRes = await dbQuery<{ metadata_json: Record<string, unknown> | null }>(
+    `SELECT metadata_json FROM users WHERE id = $1`,
+    [workerId],
+  )
+  const meta = userRes.rows[0]?.metadata_json
   return {
-    counts: {
-      offered: offeredRes.count ?? 0,
-      active: activeRes.count ?? 0,
-      closed: closedRes.count ?? 0,
-      raised: raisedRes.count ?? 0,
-    },
+    counts: { offered, active, closed, raised },
     telegramLinked: typeof meta?.telegram_chat_id === 'number',
   }
 }

@@ -1,5 +1,5 @@
 /**
- * Build supabase/schema.sql from all numbered migration files.
+ * Build db/schema.sql from all numbered migration files.
  * Run after adding new migrations: npm run db:build-schema
  */
 import fs from 'node:fs'
@@ -7,8 +7,8 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const migrationsDir = path.resolve(__dirname, '../supabase/migrations')
-const outPath = path.resolve(__dirname, '../supabase/schema.sql')
+const migrationsDir = path.resolve(__dirname, '../db/migrations')
+const outPath = path.resolve(__dirname, '../db/schema.sql')
 
 const files = fs
   .readdirSync(migrationsDir)
@@ -19,13 +19,13 @@ const parts = [
   `-- =============================================================================
 -- Vocal - Full database schema (auto-generated)
 -- Generated: ${new Date().toISOString()}
--- Source: supabase/migrations/*.sql (${files.length} files)
+-- Source: db/migrations/*.sql (${files.length} files)
 --
 -- Run this ENTIRE file in one go (pgAdmin Query Tool → Execute/▶).
 -- Do NOT run migration files one by one.
 -- =============================================================================
 
--- Required on plain Postgres (RDS / pgAdmin). Supabase provides this natively.
+-- Required on plain Postgres (RDS / pgAdmin). Managed platforms that provide an auth schema do this natively.
 create schema if not exists auth;
 
 create or replace function auth.uid()

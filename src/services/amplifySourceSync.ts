@@ -1,6 +1,6 @@
 import type { DbClient } from '@/lib/dbClient.js'
 import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 
 export interface AmplifySourceAttachmentMeta {
   ticket_attachment_id: string
@@ -161,181 +161,64 @@ function toFieldNoteMeta(row: TicketNoteRow): AmplifySourceFieldNoteMeta {
 async function listTicketAttachmentsForAmplify(
   ticketId: string,
 ): Promise<TicketAttachmentRow[]> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<TicketAttachmentRow>(
-      `SELECT ta.id, ta.file_name, ta.mime_type, ta.attachment_type, ta.file_size_bytes,
-              ta.created_at, ta.uploaded_by, u.full_name AS uploader_name
-       FROM ticket_attachments ta
-       LEFT JOIN users u ON u.id = ta.uploaded_by
-       WHERE ta.ticket_id = $1
-       ORDER BY ta.created_at ASC`,
-      [ticketId],
-    )
-    return res.rows
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('ticket_attachments')
-    .select(
-      `
-      id, file_name, mime_type, attachment_type, file_size_bytes, created_at, uploaded_by,
-      uploader:users!ticket_attachments_uploaded_by_fkey(full_name)
-    `,
-    )
-    .eq('ticket_id', ticketId)
-    .order('created_at', { ascending: true })
-
-  return (data ?? []).map((row) => {
-    const uploader = row.uploader as { full_name?: string } | null
-    return {
-      id: row.id as string,
-      file_name: row.file_name as string,
-      mime_type: (row.mime_type as string | null) ?? null,
-      attachment_type: (row.attachment_type as string | null) ?? null,
-      file_size_bytes: (row.file_size_bytes as number | null) ?? null,
-      created_at: row.created_at as string,
-      uploaded_by: (row.uploaded_by as string | null) ?? null,
-      uploader_name: uploader?.full_name ?? null,
-    }
-  })
+  const res = await dbQuery<TicketAttachmentRow>(
+    `SELECT ta.id, ta.file_name, ta.mime_type, ta.attachment_type, ta.file_size_bytes,
+            ta.created_at, ta.uploaded_by, u.full_name AS uploader_name
+     FROM ticket_attachments ta
+     LEFT JOIN users u ON u.id = ta.uploaded_by
+     WHERE ta.ticket_id = $1
+     ORDER BY ta.created_at ASC`,
+    [ticketId],
+  )
+  return res.rows
 }
 
 async function listTicketNotesForAmplify(ticketId: string): Promise<TicketNoteRow[]> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<TicketNoteRow>(
-      `SELECT tn.id, tn.note_type, tn.content, tn.is_internal, tn.created_at,
-              u.full_name AS author_name
-       FROM ticket_notes tn
-       LEFT JOIN users u ON u.id = tn.author_user_id
-       WHERE tn.ticket_id = $1 AND tn.soft_deleted = false
-       ORDER BY tn.created_at ASC`,
-      [ticketId],
-    )
-    return res.rows
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('ticket_notes')
-    .select(
-      `
-      id, note_type, content, is_internal, created_at,
-      author:users!ticket_notes_author_user_id_fkey(full_name)
-    `,
-    )
-    .eq('ticket_id', ticketId)
-    .eq('soft_deleted', false)
-    .order('created_at', { ascending: true })
-
-  return (data ?? []).map((row) => {
-    const author = row.author as { full_name?: string } | null
-    return {
-      id: row.id as string,
-      note_type: row.note_type as string,
-      content: row.content as string,
-      is_internal: row.is_internal === true,
-      created_at: row.created_at as string,
-      author_name: author?.full_name ?? null,
-    }
-  })
+  const res = await dbQuery<TicketNoteRow>(
+    `SELECT tn.id, tn.note_type, tn.content, tn.is_internal, tn.created_at,
+            u.full_name AS author_name
+     FROM ticket_notes tn
+     LEFT JOIN users u ON u.id = tn.author_user_id
+     WHERE tn.ticket_id = $1 AND tn.soft_deleted = false
+     ORDER BY tn.created_at ASC`,
+    [ticketId],
+  )
+  return res.rows
 }
 
 async function loadTicketCaseContext(ticketId: string): Promise<TicketCaseContext | null> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<TicketCaseContext>(
-      `SELECT
-         t.ticket_number, t.title, t.source_channel,
-         t.location_text, t.address_text, t.map_link, t.latitude, t.longitude,
-         t.severity, t.department, t.stage, t.sub_status, t.outcome,
-         t.critical_flag, t.public_use_consent_status,
-         cat.name AS category_name,
-         subcat.name AS subcategory_name,
-         terr.name AS territory_name
-       FROM tickets t
-       LEFT JOIN issue_categories cat ON cat.id = t.category_id
-       LEFT JOIN issue_categories subcat ON subcat.id = t.subcategory_id
-       LEFT JOIN territories terr ON terr.id = t.territory_id
-       WHERE t.id = $1`,
-      [ticketId],
-    )
-    return res.rows[0] ?? null
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('tickets')
-    .select(
-      `
-      ticket_number, title, source_channel,
-      location_text, address_text, map_link, latitude, longitude,
-      severity, department, stage, sub_status, outcome,
-      critical_flag, public_use_consent_status,
-      category:issue_categories!tickets_category_id_fkey(name),
-      subcategory:issue_categories!tickets_subcategory_id_fkey(name),
-      territory:territories(name)
-    `,
-    )
-    .eq('id', ticketId)
-    .maybeSingle()
-
-  if (!data) return null
-
-  const category = data.category as { name?: string } | null
-  const subcategory = data.subcategory as { name?: string } | null
-  const territory = data.territory as { name?: string } | null
-
-  return {
-    ticket_number: data.ticket_number as string,
-    title: (data.title as string | null) ?? null,
-    source_channel: (data.source_channel as string | null) ?? null,
-    location_text: (data.location_text as string | null) ?? null,
-    address_text: (data.address_text as string | null) ?? null,
-    map_link: (data.map_link as string | null) ?? null,
-    latitude: (data.latitude as number | null) ?? null,
-    longitude: (data.longitude as number | null) ?? null,
-    severity: (data.severity as string | null) ?? null,
-    department: (data.department as string | null) ?? null,
-    stage: (data.stage as string | null) ?? null,
-    sub_status: (data.sub_status as string | null) ?? null,
-    outcome: (data.outcome as string | null) ?? null,
-    category_name: category?.name ?? null,
-    subcategory_name: subcategory?.name ?? null,
-    territory_name: territory?.name ?? null,
-    critical_flag: data.critical_flag === true,
-    public_use_consent_status: (data.public_use_consent_status as string | null) ?? null,
-  }
+  const res = await dbQuery<TicketCaseContext>(
+    `SELECT
+       t.ticket_number, t.title, t.source_channel,
+       t.location_text, t.address_text, t.map_link, t.latitude, t.longitude,
+       t.severity, t.department, t.stage, t.sub_status, t.outcome,
+       t.critical_flag, t.public_use_consent_status,
+       cat.name AS category_name,
+       subcat.name AS subcategory_name,
+       terr.name AS territory_name
+     FROM tickets t
+     LEFT JOIN issue_categories cat ON cat.id = t.category_id
+     LEFT JOIN issue_categories subcat ON subcat.id = t.subcategory_id
+     LEFT JOIN territories terr ON terr.id = t.territory_id
+     WHERE t.id = $1`,
+    [ticketId],
+  )
+  return res.rows[0] ?? null
 }
 
 async function loadLatestTranscript(ticketId: string): Promise<TranscriptRow | null> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<TranscriptRow>(
-      `SELECT id, transcript
-       FROM ai_ticket_suggestions
-       WHERE ticket_id = $1
-         AND transcript IS NOT NULL
-         AND trim(transcript) <> ''
-         AND status = 'completed'
-       ORDER BY created_at DESC
-       LIMIT 1`,
-      [ticketId],
-    )
-    return res.rows[0] ?? null
-  }
-
-  const supabase = createDbClient()
-  const { data } = await supabase
-    .from('ai_ticket_suggestions')
-    .select('id, transcript')
-    .eq('ticket_id', ticketId)
-    .eq('status', 'completed')
-    .not('transcript', 'is', null)
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .maybeSingle()
-
-  if (!data?.transcript || !String(data.transcript).trim()) return null
-  return { id: data.id as string, transcript: String(data.transcript).trim() }
+  const res = await dbQuery<TranscriptRow>(
+    `SELECT id, transcript
+     FROM ai_ticket_suggestions
+     WHERE ticket_id = $1
+       AND transcript IS NOT NULL
+       AND trim(transcript) <> ''
+       AND status = 'completed'
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [ticketId],
+  )
+  return res.rows[0] ?? null
 }
 
 async function existingRefIds(
@@ -360,9 +243,9 @@ async function existingRefIds(
 export async function syncAllAmplifySourcesFromTicket(
   sessionId: string,
   ticketId: string,
-  supabase?: DbClient,
+  dbClient?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createDbClient()
+  const db = dbClient ?? createDbClient()
   await Promise.all([
     syncTicketAttachmentsToAmplifySources(sessionId, ticketId, db),
     syncFieldNotesToAmplifySources(sessionId, ticketId, db),
@@ -375,9 +258,9 @@ export async function seedAmplifySourcesForSession(
   sessionId: string,
   ticket: { original_issue_text: string | null; normalized_summary: string | null },
   ticketId: string,
-  supabase?: DbClient,
+  dbClient?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createDbClient()
+  const db = dbClient ?? createDbClient()
 
   const textSeeds: Array<{
     source_type: string
@@ -416,9 +299,9 @@ export async function seedAmplifySourcesForSession(
 export async function syncTicketAttachmentsToAmplifySources(
   sessionId: string,
   ticketId: string,
-  supabase?: DbClient,
+  dbClient?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createDbClient()
+  const db = dbClient ?? createDbClient()
   const attachments = await listTicketAttachmentsForAmplify(ticketId)
   if (!attachments.length) return
 
@@ -446,9 +329,9 @@ export async function syncTicketAttachmentsToAmplifySources(
 export async function syncFieldNotesToAmplifySources(
   sessionId: string,
   ticketId: string,
-  supabase?: DbClient,
+  dbClient?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createDbClient()
+  const db = dbClient ?? createDbClient()
   const notes = await listTicketNotesForAmplify(ticketId)
   if (!notes.length) return
 
@@ -473,9 +356,9 @@ export async function syncFieldNotesToAmplifySources(
 export async function syncTranscriptToAmplifySources(
   sessionId: string,
   ticketId: string,
-  supabase?: DbClient,
+  dbClient?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createDbClient()
+  const db = dbClient ?? createDbClient()
   const latest = await loadLatestTranscript(ticketId)
 
   const { data: existing } = await db
@@ -513,9 +396,9 @@ export async function syncTranscriptToAmplifySources(
 export async function syncCaseMetadataToAmplifySources(
   sessionId: string,
   ticketId: string,
-  supabase?: DbClient,
+  dbClient?: DbClient,
 ): Promise<void> {
-  const db = supabase ?? createDbClient()
+  const db = dbClient ?? createDbClient()
   const ctx = await loadTicketCaseContext(ticketId)
   if (!ctx) return
 
@@ -625,8 +508,8 @@ export async function updateAmplifySourceSelections(
     return { ok: false, status: 400, error: 'sources array is required' }
   }
 
-  const supabase = createDbClient()
-  const { data: session } = await supabase
+  const dbClient = createDbClient()
+  const { data: session } = await dbClient
     .from('amplify_sessions')
     .select('id, organization_id')
     .eq('id', sessionId)
@@ -640,7 +523,7 @@ export async function updateAmplifySourceSelections(
     if (!row.id || typeof row.included !== 'boolean') {
       return { ok: false, status: 400, error: 'Each source needs id and included' }
     }
-    const { data: updated, error } = await supabase
+    const { data: updated, error } = await dbClient
       .from('amplify_source_selections')
       .update({ included: row.included })
       .eq('id', row.id)

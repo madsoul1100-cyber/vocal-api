@@ -34,10 +34,10 @@ router.get('/', requireAuth, async (req, res) => {
   const user = (req as typeof req & { vocalUser: Awaited<ReturnType<typeof getCurrentVocalUser>> })
     .vocalUser
 
-  const supabase = createDbClient()
+  const dbClient = createDbClient()
   const search = typeof req.query.search === 'string' ? sanitizeSearch(req.query.search) : undefined
 
-  const { data, error, count } = await queryTickets(supabase, user.organization_id, {
+  const { data, error, count } = await queryTickets(dbClient, user.organization_id, {
     stage: req.query.stage as any,
     severity: req.query.severity as any,
     needsTriage: req.query.needs_triage === 'true',
@@ -181,8 +181,8 @@ router.get('/:id', requireAuth, async (req, res) => {
   const user = (req as typeof req & { vocalUser: Awaited<ReturnType<typeof getCurrentVocalUser>> })
     .vocalUser
 
-  const supabase = createDbClient()
-  const { data, error } = await supabase
+  const dbClient = createDbClient()
+  const { data, error } = await dbClient
     .from('tickets')
     .select(`
       *,

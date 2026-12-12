@@ -11,8 +11,7 @@
  * Null territory tickets: included on whole-state views (same as ticket-categories chart)
  */
 
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import {
   buildDashboardWebMeta,
   buildDashboardWebTerritorySqlClause,
@@ -204,88 +203,6 @@ function ticketMatchesTerritory(
   return territoryIds.includes(territoryId)
 }
 
-async function loadKpisSupabase(
-  orgId: string,
-  resolved: ResolvedDashboardWebFilters,
-  previous: ReturnType<typeof computePreviousPeriod>,
-): Promise<RawKpiCounts> {
-  if (resolved.territoryIds.length === 0 && !resolved.includeNullTerritory) {
-    return emptyCounts()
-  }
-
-  const supabase = createDbClient()
-  const { data: tickets } = await supabase
-    .from('tickets')
-    .select(
-      'created_at, closed_at, stage, territory_id, needs_triage, critical_flag, sub_status, needs_closure_review',
-    )
-    .eq('organization_id', orgId)
-
-  const counts = emptyCounts()
-  const fromMs = resolved.dateRange.createdFrom.getTime()
-  const toMs = resolved.dateRange.createdTo.getTime()
-  const prevFromMs = previous.createdFrom.getTime()
-  const prevToMs = previous.createdTo.getTime()
-
-  for (const t of tickets ?? []) {
-    if (!ticketMatchesTerritory(t.territory_id as string | null, resolved)) continue
-
-    const createdAt = new Date(t.created_at as string).getTime()
-    const closedAt = t.closed_at ? new Date(t.closed_at as string).getTime() : null
-    const stage = t.stage as string
-
-    if (createdAt >= fromMs && createdAt <= toMs) counts.tickets_created++
-    if (createdAt >= prevFromMs && createdAt <= prevToMs) counts.tickets_created_prev++
-
-    if (
-      stage === 'closed' &&
-      closedAt != null &&
-      closedAt >= fromMs &&
-      closedAt <= toMs
-    ) {
-      counts.tickets_closed++
-    }
-    if (
-      stage === 'closed' &&
-      closedAt != null &&
-      closedAt >= prevFromMs &&
-      closedAt <= prevToMs
-    ) {
-      counts.tickets_closed_prev++
-    }
-
-    const inCurrentPeriod = createdAt >= fromMs && createdAt <= toMs
-    const inPreviousPeriod = createdAt >= prevFromMs && createdAt <= prevToMs
-    const isOpen = stage === 'to_do' || stage === 'in_progress' || stage === 'on_hold'
-
-    if (inCurrentPeriod && isOpen) counts.open_pipeline++
-    if (inPreviousPeriod && isOpen) counts.open_pipeline_prev++
-
-    if (inCurrentPeriod && t.needs_triage === true) counts.awaiting_triage++
-    if (inPreviousPeriod && t.needs_triage === true) counts.awaiting_triage_prev++
-    if (inCurrentPeriod && t.critical_flag === true && stage !== 'closed') {
-      counts.critical_open++
-    }
-    if (inPreviousPeriod && t.critical_flag === true && stage !== 'closed') {
-      counts.critical_open_prev++
-    }
-    if (inCurrentPeriod && t.sub_status === 'sla_breach_escalation_queue') {
-      counts.sla_breaches++
-    }
-    if (inPreviousPeriod && t.sub_status === 'sla_breach_escalation_queue') {
-      counts.sla_breaches_prev++
-    }
-    if (inCurrentPeriod && t.needs_closure_review === true) {
-      counts.pending_closure_review++
-    }
-    if (inPreviousPeriod && t.needs_closure_review === true) {
-      counts.pending_closure_review_prev++
-    }
-  }
-
-  return counts
-}
-
 function buildResponse(
   orgId: string,
   resolved: ResolvedDashboardWebFilters,
@@ -345,9 +262,7 @@ export async function getDashboardWebKpis(
   resolved: ResolvedDashboardWebFilters,
 ): Promise<DashboardWebKpisResponse> {
   const previous = computePreviousPeriod(resolved.dateRange.from, resolved.dateRange.to)
-  const raw = isPostgresMode()
-    ? await loadKpisPg(orgId, resolved, previous)
-    : await loadKpisSupabase(orgId, resolved, previous)
+  const raw = await loadKpisPg(orgId, resolved, previous)
 
   return buildResponse(orgId, resolved, previous, raw)
 }

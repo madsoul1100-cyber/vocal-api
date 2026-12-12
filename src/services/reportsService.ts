@@ -1,5 +1,4 @@
-import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 
 export const REPORTS_BLOCKED_ROLES = ['ground_worker', 'media_volunteer', 'legal_support']
 
@@ -18,10 +17,7 @@ export interface ReportsSummary {
 }
 
 export async function getReportsSummary(orgId: string): Promise<ReportsSummary> {
-  if (isPostgresMode()) {
-    return getReportsSummaryPg(orgId)
-  }
-  return getReportsSummarySupabase(orgId)
+  return getReportsSummaryPg(orgId)
 }
 
 async function getReportsSummaryPg(orgId: string): Promise<ReportsSummary> {
@@ -70,63 +66,6 @@ async function getReportsSummaryPg(orgId: string): Promise<ReportsSummary> {
     criticalOpen: Number(criticalRes.rows[0]?.c ?? 0),
     stageCounts,
     topCategories: catRes.rows.map((r) => ({ name: r.name, count: Number(r.c) })),
-  })
-}
-
-async function getReportsSummarySupabase(orgId: string): Promise<ReportsSummary> {
-  const supabase = createDbClient()
-
-  const [totalRes, openRes, closedRes, criticalRes, stageDist, topCategories] = await Promise.all([
-    supabase.from('tickets').select('id', { count: 'exact', head: true }).eq('organization_id', orgId),
-    supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .neq('stage', 'closed'),
-    supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .eq('stage', 'closed'),
-    supabase
-      .from('tickets')
-      .select('id', { count: 'exact', head: true })
-      .eq('organization_id', orgId)
-      .eq('critical_flag', true)
-      .neq('stage', 'closed'),
-    supabase.from('tickets').select('stage').eq('organization_id', orgId),
-    supabase
-      .from('tickets')
-      .select('category_id, issue_categories!tickets_category_id_fkey(name)')
-      .eq('organization_id', orgId)
-      .not('category_id', 'is', null),
-  ])
-
-  const stageCounts: Record<string, number> = {}
-  for (const row of stageDist.data ?? []) {
-    stageCounts[row.stage] = (stageCounts[row.stage] ?? 0) + 1
-  }
-
-  const catCounts: Record<string, number> = {}
-  for (const row of topCategories.data ?? []) {
-    const catName = (row as { issue_categories?: { name?: string } }).issue_categories?.name ?? 'Unknown'
-    catCounts[catName] = (catCounts[catName] ?? 0) + 1
-  }
-  const sortedCats = Object.entries(catCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 8)
-    .map(([name, count]) => ({ name, count }))
-
-  const total = totalRes.count ?? 0
-  const closed = closedRes.count ?? 0
-
-  return buildSummary({
-    total,
-    open: openRes.count ?? 0,
-    closed,
-    criticalOpen: criticalRes.count ?? 0,
-    stageCounts,
-    topCategories: sortedCats,
   })
 }
 

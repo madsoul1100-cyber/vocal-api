@@ -1,5 +1,5 @@
 import { createDbClient } from '@/lib/dbClient.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { dbQuery } from '@/lib/db.js'
 import {
   advanceTerritoryRoundRobinCursor,
   directAssignTicketToWorker,
@@ -109,30 +109,19 @@ function mapWorkerRows(
 }
 
 export async function countAssignableWorkers(organizationId: string): Promise<number> {
-  if (isPostgresMode()) {
-    const res = await dbQuery<{ c: string }>(
-      `SELECT COUNT(*)::text AS c FROM users
+  const res = await dbQuery<{ c: string }>(
+    `SELECT COUNT(*)::text AS c FROM users
        WHERE organization_id = $1 AND role_id = $2 AND active = true`,
-      [organizationId, GROUND_WORKER_ROLE_ID],
-    )
-    return Number(res.rows[0]?.c ?? 0)
-  }
-  const supabase = createDbClient()
-  const { count } = await supabase
-    .from('users')
-    .select('id', { count: 'exact', head: true })
-    .eq('organization_id', organizationId)
-    .eq('role_id', GROUND_WORKER_ROLE_ID)
-    .eq('active', true)
-  return count ?? 0
+    [organizationId, GROUND_WORKER_ROLE_ID],
+  )
+  return Number(res.rows[0]?.c ?? 0)
 }
 
 export async function listAssignableWorkersPaginated(
   organizationId: string,
   opts: AssignableWorkersListOptions,
 ): Promise<AssignableWorkersListResult> {
-  if (isPostgresMode()) return listAssignableWorkersPaginatedPg(organizationId, opts)
-  return listAssignableWorkersPaginatedSupabase(organizationId, opts)
+  return listAssignableWorkersPaginatedPg(organizationId, opts)
 }
 
 async function listAssignableWorkersPaginatedPg(
@@ -199,43 +188,6 @@ async function listAssignableWorkersPaginatedPg(
   }
 }
 
-async function listAssignableWorkersPaginatedSupabase(
-  organizationId: string,
-  opts: AssignableWorkersListOptions,
-): Promise<AssignableWorkersListResult> {
-  const supabase = createDbClient()
-  const selectCols = opts.territoryId
-    ? 'id, full_name, user_territories!inner(territory_id)'
-    : 'id, full_name, user_territories(territory_id)'
-
-  let query = supabase
-    .from('users')
-    .select(selectCols, { count: 'exact' })
-    .eq('organization_id', organizationId)
-    .eq('role_id', GROUND_WORKER_ROLE_ID)
-    .eq('active', true)
-    .order('full_name', { ascending: true })
-    .range(opts.offset, opts.offset + opts.limit - 1)
-
-  if (opts.territoryId) query = query.eq('user_territories.territory_id', opts.territoryId)
-  if (opts.keyword) {
-    const pattern = `%${opts.keyword}%`
-    query = query.or(`full_name.ilike.${pattern},email.ilike.${pattern},phone.ilike.${pattern}`)
-  }
-
-  const { data, count, error } = await query
-  if (error) throw new Error(error.message)
-
-  const workers = mapWorkerRows(
-    (data ?? []) as Array<{ id: string; full_name: string; user_territories?: Array<{ territory_id: string }> }>,
-  )
-
-  return {
-    workers,
-    pagination: buildAssignablePagination(opts.offset, opts.limit, count ?? 0),
-  }
-}
-
 function buildAssignablePagination(
   offset: number,
   limit: number,
@@ -254,8 +206,8 @@ export async function getCurrentAssignment(
   ticketId: string,
   organizationId: string,
 ): Promise<TicketCurrentAssignment | null> {
-  const supabase = createDbClient()
-  const { data: ticket } = await supabase
+  const dbClient = createDbClient()
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('id')
     .eq('id', ticketId)
@@ -263,7 +215,7 @@ export async function getCurrentAssignment(
     .maybeSingle()
   if (!ticket) return null
 
-  const { data: row } = await supabase
+  const { data: row } = await dbClient
     .from('ticket_assignments')
     .select(
       `
@@ -294,8 +246,8 @@ async function validateWorkerForAssign(
   organizationId: string,
   workerId: string,
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  const supabase = createDbClient()
-  const { data: worker } = await supabase
+  const dbClient = createDbClient()
+  const { data: worker } = await dbClient
     .from('users')
     .select('id, organization_id, active, role_id')
     .eq('id', workerId)
@@ -319,8 +271,8 @@ async function assertTicketInOrg(
   | { ok: true; territory_id: string | null }
   | { ok: false; status: number; error: string }
 > {
-  const supabase = createDbClient()
-  const { data: ticket } = await supabase
+  const dbClient = createDbClient()
+  const { data: ticket } = await dbClient
     .from('tickets')
     .select('id, territory_id')
     .eq('id', ticketId)
