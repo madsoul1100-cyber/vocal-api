@@ -232,3 +232,16 @@ describe('AI-only flow', () => {
     await q(`DELETE FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])
   })
 })
+
+describe('client IP (spoofed X-Forwarded-For)', () => {
+  it('ignores the caller-typed left-most entry and uses the proxy-appended one', async () => {
+    const { clientIp } = await import('../src/modules/bharosa/common.js')
+    const req = (xff: string | undefined, sock = '10.0.0.5') => ({ headers: { 'x-forwarded-for': xff }, socket: { remoteAddress: sock } }) as never
+    delete process.env.TRUST_PROXY_HOPS
+    assert.equal(clientIp(req('1.1.1.1, 203.0.113.9')), '203.0.113.9')
+    assert.equal(clientIp(req(undefined)), '10.0.0.5')
+    process.env.TRUST_PROXY_HOPS = '0'
+    assert.equal(clientIp(req('1.1.1.1, 203.0.113.9')), '10.0.0.5')
+    delete process.env.TRUST_PROXY_HOPS
+  })
+})

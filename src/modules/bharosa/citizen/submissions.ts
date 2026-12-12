@@ -1,5 +1,5 @@
 import crypto from 'node:crypto'
-import { dbQuery } from '@/lib/db.js'
+import { dbQuery, getPool } from '@/lib/db.js'
 import { createTicket } from '@/services/ticketService.js'
 import {
   createTicketAttachmentUploadUrl,
@@ -284,12 +284,26 @@ export async function confirmSubmission(
   body: Record<string, unknown>,
   ip: string,
 ) {
-  const sub = await loadOwnSubmission(citizen, id)
-  return convertSubmission(citizen, sub, body, ip, {
-    channel: sub.channel === 'email' ? 'email' : 'web',
-    actor: { type: 'citizen' },
-    phoneVerified: !!(citizen.phone_verified_at || citizen.email_verified_at),
-  })
+  await loadOwnSubmission(citizen, id) // 404 for someone else's submission before taking the lock
+  // One confirm at a time per submission: a double tap waits here, then re-reads the status and gets
+  // `already_confirmed` instead of creating a second ticket.
+  const lockKey = `confirm:${id}`
+  const client = await getPool().connect()
+  try {
+    await client.query(`SELECT pg_advisory_lock(hashtext($1))`, [lockKey])
+    try {
+      const sub = await loadOwnSubmission(citizen, id)
+      return await convertSubmission(citizen, sub, body, ip, {
+        channel: sub.channel === 'email' ? 'email' : 'web',
+        actor: { type: 'citizen' },
+        phoneVerified: !!(citizen.phone_verified_at || citizen.email_verified_at),
+      })
+    } finally {
+      await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [lockKey])
+    }
+  } finally {
+    client.release()
+  }
 }
 
 interface ConvertOptions {
