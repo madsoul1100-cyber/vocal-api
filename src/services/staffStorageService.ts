@@ -11,7 +11,14 @@ import {
   DEFAULT_STAFF_PROFILE_STORAGE_PATH,
   isDefaultStaffProfilePath,
 } from '@/constants/staffProfileDefaults.js'
-import { PutObjectCommand, S3Client, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
+import {
+  DeleteObjectCommand,
+  GetObjectCommand,
+  HeadObjectCommand,
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { buildAwsClientConfig, toPublicPresignedUrl } from '@/lib/awsClientConfig.js'
 import { localStoragePath, resolveExistingLocalObjectPath } from '@/lib/postgresCompat/storage.js'
@@ -50,6 +57,9 @@ const IMAGE_MIMES = new Set([
   'image/heif',
   'image/gif',
 ])
+
+/** Profile photos: formats every client can render (HEIC/HEIF/GIF stay KYC-only). */
+export const PROFILE_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp'])
 
 const KYC_MIMES = new Set([
   ...IMAGE_MIMES,
@@ -375,6 +385,74 @@ export async function verifyStaffStorageObject(storagePath: string): Promise<boo
   }
 }
 
+/**
+ * Stored size and content type from S3 HEAD, or null when the object is not on S3
+ * (local/Supabase storage does not expose comparable metadata).
+ */
+export async function inspectStaffS3Object(
+  storagePath: string,
+): Promise<{ size: number; contentType: string } | null> {
+  const { backend, key } = parseStorageRef(normalizeStaffStorageRef(storagePath))
+  if (backend !== 's3' || !isS3Configured()) return null
+  try {
+    const head = await s3Client().send(
+      new HeadObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
+    )
+    return {
+      size: Number(head.ContentLength ?? 0),
+      contentType: String(head.ContentType ?? '').toLowerCase(),
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Best-effort delete of one stored object. Returns whether the delete call succeeded. */
+export async function deleteStaffStorageObject(storagePath: string): Promise<boolean> {
+  const { backend, key } = parseStorageRef(normalizeStaffStorageRef(storagePath))
+  try {
+    if (backend === 's3') {
+      if (!isS3Configured()) return false
+      await s3Client().send(
+        new DeleteObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }),
+      )
+      return true
+    }
+    const local = await resolveExistingLocalObjectPath(SUPABASE_BUCKET, key)
+    if (local) {
+      await fs.unlink(local)
+      return true
+    }
+    const { error } = await createSupabaseServiceClient().storage.from(SUPABASE_BUCKET).remove([key])
+    return !error
+  } catch {
+    return false
+  }
+}
+
+/** S3 only: every stored profile-photo object for an org, with its last-modified time. */
+export async function listStaffS3ProfileObjects(
+  orgId: string,
+): Promise<{ key: string; lastModified: Date }[]> {
+  if (!isS3Configured()) return []
+  const out: { key: string; lastModified: Date }[] = []
+  let token: string | undefined
+  do {
+    const page = await s3Client().send(
+      new ListObjectsV2Command({
+        Bucket: process.env.AWS_S3_BUCKET!,
+        Prefix: staffStoragePathPrefix(orgId, 'profile'),
+        ContinuationToken: token,
+      }),
+    )
+    for (const o of page.Contents ?? []) {
+      if (o.Key && o.LastModified) out.push({ key: o.Key, lastModified: o.LastModified })
+    }
+    token = page.IsTruncated ? page.NextContinuationToken : undefined
+  } while (token)
+  return out
+}
+
 function inferKycMime(mime: string, originalName: string): string {
   let resolved = mime === 'application/octet-stream' ? 'application/pdf' : mime
   const lowerName = originalName.toLowerCase()
@@ -394,7 +472,7 @@ export async function createStaffPresignedUploadUrl(args: {
   file_name: string
   mime_type: string
   file_size_bytes: number
-}): Promise<StaffPresignedUploadResult | { error: string }> {
+}): Promise<StaffPresignedUploadResult | { error: string; code?: 'storage_unconfigured' }> {
   const file_name = args.file_name.trim()
   const mime_type = args.mime_type.trim().toLowerCase()
   const size = args.file_size_bytes
@@ -404,7 +482,7 @@ export async function createStaffPresignedUploadUrl(args: {
   }
 
   if (args.kind === 'profile') {
-    if (!IMAGE_MIMES.has(mime_type)) {
+    if (!PROFILE_IMAGE_MIMES.has(mime_type)) {
       return { error: 'Profile image must be JPEG, PNG, or WebP' }
     }
     if (size < 1 || size > STAFF_PROFILE_IMAGE_MAX_BYTES) {
@@ -422,6 +500,7 @@ export async function createStaffPresignedUploadUrl(args: {
 
   if (isPostgresMode() && !isS3Configured()) {
     return {
+      code: 'storage_unconfigured',
       error:
         'Direct staff upload requires AWS_S3_BUCKET when using DATABASE_URL, or use multipart POST/PATCH /workers.',
     }

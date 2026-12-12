@@ -9,6 +9,14 @@ import {
 } from '@/services/authService.js'
 import { getOtpDeliveryStatus, requestStaffOtp, verifyStaffOtp } from '@/services/otpService.js'
 import { requireAuth } from '@/middleware/requireAuth.js'
+import { rateLimit } from '@/modules/bharosa/common.js'
+import {
+  completeOwnPhotoUpload,
+  formatSelfUserResponse,
+  issueOwnPhotoUploadUrl,
+  updateOwnFullName,
+  type SelfUser,
+} from '@/services/selfProfileService.js'
 
 const router = Router()
 
@@ -163,9 +171,61 @@ router.post('/password/set', async (req, res) => {
   }
 })
 
+type SelfRequest = { vocalUser: SelfUser & Record<string, unknown> }
+
 router.get('/me', requireAuth, async (req, res) => {
-  const user = (req as typeof req & { vocalUser: Record<string, unknown> }).vocalUser
-  res.json(formatUserResponse(user))
+  const user = (req as typeof req & SelfRequest).vocalUser
+  res.json(await formatSelfUserResponse(user))
+})
+
+/** Staff self-edit: display name only (phone/email/role are not editable here). */
+router.patch('/me', requireAuth, async (req, res) => {
+  const user = (req as typeof req & SelfRequest).vocalUser
+  const result = await updateOwnFullName(user, req.body)
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error })
+    return
+  }
+  res.json(await formatSelfUserResponse({ ...user, full_name: result.full_name }))
+})
+
+/** Presigned PUT for the caller's own profile photo (step 1). */
+router.post(
+  '/me/photo/upload-url',
+  requireAuth,
+  // Caps how many 5 MB upload slots one user can mint (abandoned uploads are never cleaned up).
+  rateLimit({
+    windowMs: 60 * 60_000,
+    max: 20,
+    key: (r) => `me-photo:${(r as typeof r & SelfRequest).vocalUser.id}`,
+  }),
+  async (req, res) => {
+    const user = (req as typeof req & SelfRequest).vocalUser
+    const body = req.body ?? {}
+    const result = await issueOwnPhotoUploadUrl(user, {
+      file_name: String(body.file_name ?? ''),
+      mime_type: String(body.mime_type ?? ''),
+      file_size_bytes: Number(body.file_size_bytes),
+    })
+    if ('error' in result) {
+      res.status(result.status).json({ error: result.error })
+      return
+    }
+    res.json(result)
+  },
+)
+
+/** Register the uploaded photo on the caller's profile (step 2). */
+router.post('/me/photo/complete', requireAuth, async (req, res) => {
+  const user = (req as typeof req & SelfRequest).vocalUser
+  const result = await completeOwnPhotoUpload(user, {
+    storage_path: String(req.body?.storage_path ?? ''),
+  })
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error })
+    return
+  }
+  res.json({ image_url: result.image_url, profile_image_url: result.profile_image_url })
 })
 
 export default router
