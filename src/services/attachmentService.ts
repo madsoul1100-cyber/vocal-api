@@ -23,7 +23,7 @@
  * exists, and let the backfill script try again later).
  */
 
-import { stripJpegMetadata } from '@/lib/jpegMetadata.js'
+import { stripImageMetadata } from '@/lib/imageMetadata.js'
 import { PutObjectCommand, S3Client, HeadObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3'
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner'
 import { buildAwsClientConfig, toPublicPresignedUrl } from '@/lib/awsClientConfig.js'
@@ -244,18 +244,19 @@ export async function verifyTicketAttachmentObject(storagePath: string): Promise
 }
 
 /**
- * Citizen photos carry GPS and device data. Re-write the stored JPEG without metadata (orientation kept).
- * Returns the stored size, or null when the file is not a JPEG (left as is). Throws on a malformed JPEG.
+ * Citizen photos carry GPS and device data. Re-write the stored JPEG/PNG/WebP without metadata (JPEG orientation kept).
+ * Returns the stored size, or null for other formats (HEIC, GIF: left as is). Throws on a malformed image.
  */
 export async function stripStoredImageMetadata(storagePath: string, mime: string | null): Promise<number | null> {
-  if ((mime ?? '').split(';')[0].trim().toLowerCase() !== 'image/jpeg') return null
+  const type = (mime ?? '').split(';')[0].trim().toLowerCase()
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) return null
   const obj = await readTicketAttachmentObject(storagePath)
   if (!obj) throw new Error('Upload not found in storage')
-  const clean = stripJpegMetadata(obj.data)
+  const clean = stripImageMetadata(obj.data, type)!
   if (!clean.equals(obj.data)) {
     const { key } = parseTicketAttachmentStorageRef(storagePath)
     await s3Client().send(
-      new PutObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key, Body: clean, ContentType: 'image/jpeg', ContentLength: clean.length }),
+      new PutObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key, Body: clean, ContentType: type, ContentLength: clean.length }),
     )
   }
   return clean.length

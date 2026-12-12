@@ -9,7 +9,7 @@
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "test:aiflow": "tsx --test scripts/test-ai-flow.ts",
-    "test:unit": "tsx --test src/lib/awsClientConfig.test.ts src/lib/selfProfileValidation.test.ts src/lib/orphanProfilePhotos.test.ts src/services/selfProfileService.test.ts src/lib/postgresCompat/builder.test.ts src/lib/jpegMetadata.test.ts",
+    "test:unit": "tsx --test src/lib/awsClientConfig.test.ts src/lib/selfProfileValidation.test.ts src/lib/orphanProfilePhotos.test.ts src/services/selfProfileService.test.ts src/lib/postgresCompat/builder.test.ts src/lib/jpegMetadata.test.ts src/lib/imageMetadata.test.ts",
     "typecheck:scripts": "tsc -p tsconfig.scripts.json",
     "sweep:profile-photos": "tsx scripts/sweep-orphan-profile-photos.ts",
     "dev:stack:up": "docker compose -f docker-compose.dev.yml up -d --wait",

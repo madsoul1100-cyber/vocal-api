@@ -118,7 +118,7 @@ export async function completeThreadEvidence(citizen: CitizenRow, ticketId: stri
   try {
     size = (await stripStoredImageMetadata(storagePath, mime)) ?? size
   } catch {
-    throw new HttpError(400, 'This image file is damaged or not a valid JPEG', 'INVALID_IMAGE')
+    throw new HttpError(400, 'This image file is damaged or not a valid image', 'INVALID_IMAGE')
   }
   const res = await dbQuery<{ id: string }>(
     `INSERT INTO ticket_attachments (ticket_id, file_name, storage_path, mime_type, file_size_bytes, attachment_type, visibility, sha256, provenance)

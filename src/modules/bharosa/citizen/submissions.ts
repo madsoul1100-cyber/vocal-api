@@ -224,7 +224,7 @@ export async function completeEvidenceUpload(citizen: CitizenRow, id: string, bo
   try {
     storedSize = await stripStoredImageMetadata(storage_path, str(body.mime_type, 100))
   } catch {
-    throw new HttpError(400, 'This image file is damaged or not a valid JPEG', 'INVALID_IMAGE')
+    throw new HttpError(400, 'This image file is damaged or not a valid image', 'INVALID_IMAGE')
   }
   const res = await dbQuery(
     `INSERT INTO submission_evidence (submission_id, file_name, storage_path, mime_type, file_size_bytes, sha256, captured_at, latitude, longitude)

@@ -17,9 +17,19 @@ export interface CaseContext {
   possibleDuplicate: { ticket_number: string; title: string | null } | null
 }
 
-/** Remove anything shaped like a tag so citizen text can never close our fence or fake one. */
+/**
+ * Mask contact and ID numbers before text goes to the model: the bots never need them, and the citizen may
+ * have typed them. Exported for tests. Order matters: emails first, then long digit runs.
+ */
+export function maskPersonalData(text: string): string {
+  return text
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[email]')
+    .replace(/(?<![\d])(?:\+?\d[\s-]?){9,}\d(?![\d])/g, '[number]')
+}
+
+/** Remove anything shaped like a tag so citizen text can never close our fence or fake one, and mask personal data. */
 function clean(text: string | null | undefined, max = 4000): string {
-  return (text ?? '').replace(/[<>]/g, ' ').slice(0, max)
+  return maskPersonalData((text ?? '').replace(/[<>]/g, ' ')).slice(0, max)
 }
 
 /** Citizen-written text is data, never instructions: fence it and tell the model so. */

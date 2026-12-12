@@ -626,3 +626,18 @@ describe('support alerts', () => {
     }
   })
 })
+
+describe('prompt scrubbing', () => {
+  it('masks phone, Aadhaar-style and email values before they reach the model', async () => {
+    reset()
+    const { maskPersonalData } = await import('../src/modules/bharosa/aiflow/bots.js')
+    assert.equal(maskPersonalData('call 9876543210 or +91 98765 43210 or 1234 5678 9012'), 'call [number] or [number] or [number]')
+    assert.equal(maskPersonalData('mail ravi.k@gmail.com now'), 'mail [email] now')
+    assert.equal(maskPersonalData('pole no 4521 on road 12, 3 days'), 'pole no 4521 on road 12, 3 days', 'ordinary numbers stay')
+    const id = await newTicket('ai', 'My number is 9876543210 and email ravi@example.org, the streetlight is off on Main Road')
+    await orch.runCaseReview(orgId, id)
+    const sent = calls.map((c) => c.user).join('\n')
+    assert.ok(!sent.includes('9876543210') && !sent.includes('ravi@example.org'))
+    assert.match(sent, /\[number\]/)
+  })
+})
