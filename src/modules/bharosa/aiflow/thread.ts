@@ -33,7 +33,7 @@ async function loadOwnAiTicket(citizen: CitizenRow, ticketId: string): Promise<O
 export async function getThread(citizen: CitizenRow, ticketId: string) {
   const t = await loadOwnAiTicket(citizen, ticketId)
   const msgs = await dbQuery<{ id: string; role: string; bot: string | null; body: string; language: string | null; attachments_json: unknown; created_at: string }>(
-    `SELECT id, role, bot, body, language, attachments_json, created_at FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at LIMIT 200`,
+    `SELECT * FROM (SELECT id, role, bot, body, language, attachments_json, created_at FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at DESC LIMIT 200) m ORDER BY created_at`,
     [t.id],
   )
   const last = msgs.rows[msgs.rows.length - 1]
@@ -83,6 +83,16 @@ export async function completeThreadEvidence(citizen: CitizenRow, ticketId: stri
   if (t.stage === 'closed') throw new HttpError(409, 'Case is closed', 'CASE_CLOSED')
   const storagePath = str(body.storage_path, 500)
   if (!storagePath || !isValidTicketAttachmentStoragePath(storagePath, t.organization_id, t.id)) throw new HttpError(400, 'Invalid storage_path')
+  // Same caps as messages: a file costs a review, so it counts against the daily limit too.
+  const { flow } = await getBharosaSettings(t.organization_id)
+  const [files, msgs, dup] = await Promise.all([
+    dbQuery<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ticket_attachments WHERE ticket_id = $1`, [t.id]),
+    dbQuery<{ n: string }>(`SELECT COUNT(*)::text AS n FROM case_ai_messages WHERE ticket_id = $1 AND created_at >= date_trunc('day', now())`, [t.id]),
+    dbQuery(`SELECT 1 FROM ticket_attachments WHERE ticket_id = $1 AND storage_path = $2`, [t.id, storagePath]),
+  ])
+  if (dup.rowCount) throw new HttpError(409, 'This file is already attached', 'DUPLICATE_FILE')
+  if (Number(files.rows[0].n) >= 20) throw new HttpError(400, 'Maximum 20 files per complaint')
+  if (Number(msgs.rows[0].n) >= flow.maxMessagesPerTicketPerDay) throw new HttpError(429, 'Too many messages on this case today. Please try again tomorrow.', 'MESSAGE_LIMIT')
   if (!(await verifyTicketAttachmentObject(storagePath))) throw new HttpError(400, 'Upload not found in storage')
   const mime = str(body.mime_type, 100)
   const name = str(body.file_name, 200) ?? 'evidence'

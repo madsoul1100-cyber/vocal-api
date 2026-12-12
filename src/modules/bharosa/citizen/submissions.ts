@@ -347,10 +347,10 @@ async function convertSubmission(
     .filter(Boolean)
     .join('\n\n')
 
-  // AI-only flow: only complaints filed in the citizen app by an OTP-verified phone, and only when the org
+  // AI-only flow: only complaints filed in the citizen app by a phone-verified citizen, and only when the org
   // flag is on. The ticket remembers its flow; later flag changes never affect it.
   const flowSettings = (await getBharosaSettings(citizen.organization_id)).flow
-  const aiFlow = flowSettings.aiOnly && opts.channel === 'web' && opts.phoneVerified
+  const aiFlow = flowSettings.aiOnly && opts.channel === 'web' && !!citizen.phone_verified_at
   if (aiFlow) {
     const today = await dbQuery<{ n: string }>(
       `SELECT COUNT(*)::text AS n FROM tickets WHERE citizen_id = $1 AND flow = 'ai' AND created_at >= date_trunc('day', now())`,
@@ -392,6 +392,7 @@ async function convertSubmission(
        reporter_location_text = $8, reporter_latitude = $9, reporter_longitude = $10,
        reporter_location_source = $11, reporter_location_precision_m = $12,
        verification_status = CASE WHEN $18 = 'ai' THEN 'verified' ELSE 'in_verification' END,
+       verified_at = CASE WHEN $18 = 'ai' THEN now() ELSE verified_at END,
        needs_triage = CASE WHEN $18 = 'ai' THEN false ELSE needs_triage END, flow = $18,
        structured_facts_json = $13, citizen_confirmed_at = now(),
        tracking_token_hash = $14, public_status_enabled = $15,

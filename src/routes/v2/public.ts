@@ -306,7 +306,7 @@ citizen.post('/cases/:id/messages', rateLimit({ windowMs: 60_000, max: 12, key: 
 citizen.post('/cases/:id/evidence/upload-url', rateLimit({ windowMs: 60_000, max: 20, key: (r) => `aiev:${citizenFromReq(r).id}` }), route(async (req, res) => {
   res.json(await issueThreadEvidenceUploadUrl(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
 }))
-citizen.post('/cases/:id/evidence', route(async (req, res) => {
+citizen.post('/cases/:id/evidence', rateLimit({ windowMs: 60_000, max: 20, key: (r) => `aiev2:${citizenFromReq(r).id}` }), route(async (req, res) => {
   res.status(201).json(await completeThreadEvidence(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
 }))
 citizen.put('/cases/:id/consents', route(async (req, res) => {

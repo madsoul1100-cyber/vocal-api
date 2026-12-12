@@ -72,7 +72,7 @@ async function loadContext(orgId: string, ticketId: string): Promise<{ t: Ticket
   const lang: Lang = t.language === 'en' ? 'en' : 'te'
   const [msgs, ev, dup] = await Promise.all([
     dbQuery<{ role: string; body: string }>(
-      `SELECT role, body FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at LIMIT 40`, [ticketId]),
+      `SELECT role, body FROM (SELECT role, body, created_at FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at DESC LIMIT 40) m ORDER BY created_at`, [ticketId]),
     dbQuery<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ticket_attachments WHERE ticket_id = $1`, [ticketId]),
     t.citizen_id
       ? dbQuery<{ ticket_number: string; title: string | null }>(
@@ -96,6 +96,11 @@ async function loadContext(orgId: string, ticketId: string): Promise<{ t: Ticket
   }
 }
 
+async function setStage(ticketId: string, stage: string, sub: string, reason: string) {
+  const r = await updateTicketStage(ticketId, stage, sub, null, reason.slice(0, 500), true)
+  if (!r.success) throw new Error(`Could not set ticket stage ${stage}/${sub}: ${r.error}`)
+}
+
 /** Hand the case to customer support: escalation + a citizen message + (optionally) a status change. */
 async function handToSupport(a: {
   orgId: string; ticketId: string; lang: Lang; trigger: EscalationTrigger; reason: string; message: string
@@ -106,25 +111,33 @@ async function handToSupport(a: {
     createdByAgent: a.bot ?? 'ai_flow', dedupeKey: `aiflow:${a.trigger}:${a.ticketId}`,
   })
   await postFlowMessage({ orgId: a.orgId, ticketId: a.ticketId, role: 'system', body: a.message, language: a.lang, aiRunId: a.aiRunId })
-  if (a.subStatus) {
-    const stage = a.subStatus === 'critical_immediate_attention' ? 'to_do' : 'on_hold'
-    await updateTicketStage(a.ticketId, stage, a.subStatus, null, `AI flow: ${a.reason}`.slice(0, 500), true)
-  }
+  // Always leave the case in a support-owned state, never "waiting for the citizen".
+  const sub = a.subStatus ?? 'support_required_from_specialist'
+  const stage = sub === 'critical_immediate_attention' ? 'to_do' : sub === 'support_required_from_specialist' ? 'in_progress' : 'on_hold'
+  await setStage(a.ticketId, stage, sub, `AI flow: ${a.reason}`)
 }
 
 /** One locked review pass for an AI-flow ticket. Safe to call again for the same ticket. */
 export async function runCaseReview(orgId: string, ticketId: string): Promise<Record<string, unknown>> {
   const client = await getPool().connect()
+  let unlockError: Error | undefined
   try {
     const lock = await client.query<{ ok: boolean }>(`SELECT pg_try_advisory_lock(hashtext($1)) AS ok`, [`aiflow:${ticketId}`])
-    if (!lock.rows[0]?.ok) return { skipped: 'already_running' }
+    // Another review is running: fail so the queue retries later, otherwise a reply that arrived
+    // mid-review would be marked done and never looked at.
+    if (!lock.rows[0]?.ok) throw new Error('A review of this case is already running; retry later')
     try {
       return await reviewLocked(orgId, ticketId)
     } finally {
-      await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [`aiflow:${ticketId}`])
+      try {
+        await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [`aiflow:${ticketId}`])
+      } catch (err) {
+        unlockError = err instanceof Error ? err : new Error(String(err))
+      }
     }
   } finally {
-    client.release()
+    // Destroying the connection also drops a lock that could not be released.
+    client.release(unlockError)
   }
 }
 
@@ -136,6 +149,17 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
   if (t.stage === 'closed') return { skipped: 'closed' }
   const lang = ctx.language
   const { flow } = await getBharosaSettings(orgId)
+
+  // Idempotent: review only when there is something new. The first review has no messages yet; later ones
+  // need a citizen message after the last bot/system message (covers job retries and back-to-back messages).
+  const last = ctx.thread[ctx.thread.length - 1]
+  if (last && last.role !== 'citizen') return { skipped: 'nothing_new' }
+  // A case already handed to support stays with support.
+  const open = await dbQuery(
+    `SELECT 1 FROM escalations WHERE ticket_id = $1 AND dedupe_key LIKE 'aiflow:%' AND status IN ('open','acknowledged') LIMIT 1`,
+    [ticketId],
+  )
+  if (open.rowCount) return { skipped: 'with_support' }
 
   // Area (territory) is kept for dashboards and maps; no worker is assigned in the AI flow.
   if (!t.territory_id) {
@@ -187,9 +211,14 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
 
   switch (r.decision) {
     case 'accept':
+      await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })
+      // Out of "waiting for the citizen"; the Planner (Phase 2) takes over from here.
+      await setStage(ticketId, 'in_progress', 'citizen_contacted', 'AI reviewer accepted the complaint')
+      break
     case 'out_of_scope':
     case 'duplicate':
       await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })
+      await setStage(ticketId, 'in_progress', 'citizen_contacted', `AI reviewer: ${r.decision}`)
       break
     case 'likely_fake':
       await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })
@@ -203,7 +232,7 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
         return { decision: r.decision, handed_to_support: 'rounds_exhausted' }
       }
       await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })
-      await updateTicketStage(ticketId, 'on_hold', r.needs_evidence ? 'awaiting_documents_evidence' : 'awaiting_citizen_response', null, 'AI reviewer asked the citizen for more details', true)
+      await setStage(ticketId, 'on_hold', r.needs_evidence ? 'awaiting_documents_evidence' : 'awaiting_citizen_response', 'AI reviewer asked the citizen for more details')
       break
     }
   }

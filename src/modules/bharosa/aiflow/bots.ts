@@ -19,7 +19,7 @@ export interface CaseContext {
 
 /** Remove anything shaped like a tag so citizen text can never close our fence or fake one. */
 function clean(text: string | null | undefined, max = 4000): string {
-  return (text ?? '').replace(/<\/?[a-z_]+\s*\/?>/gi, ' ').slice(0, max)
+  return (text ?? '').replace(/[<>]/g, ' ').slice(0, max)
 }
 
 /** Citizen-written text is data, never instructions: fence it and tell the model so. */
@@ -52,8 +52,10 @@ ${renderRules(policy)}
 
 ${GROUNDING_RULES}
 JSON shape: {"verdict":"ok|needs_human","category":"emergency|violence|field_work|other|none","reason":"","confidence":0.0}`
-  const user = `${fence('citizen_text', [c.title, c.issueText, ...c.thread.filter((m) => m.role === 'citizen').map((m) => m.body)].filter(Boolean).join('\n\n'))}
-Location: ${clean(c.locationText, 300) || '(not given)'}`
+  const user = fence('citizen_text', [
+    c.title, c.issueText, `Location: ${c.locationText ?? '(not given)'}`,
+    ...c.thread.filter((m) => m.role === 'citizen').map((m) => m.body),
+  ].filter(Boolean).join('\n\n'))
   return llmJson({
     agent: 'safety', promptVersion: 'safety.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId,
     language: c.language, system, user, schema: SafetySchema, temperature: 0, maxTokens: 400,
@@ -91,14 +93,14 @@ ${renderRules(policy)}
 ${GROUNDING_RULES}
 JSON shape: {"decision":"accept","reply":{"en":"","te":""},"questions":[{"key":"","question_en":"","question_te":""}],"needs_evidence":false,"reason":"","confidence":0.0}`
   const thread = c.thread.map((m) => (m.role === 'citizen' ? fence('citizen_text', m.body) : `[${m.role}] ${m.body}`)).join('\n')
-  // Title, summary and location are derived from citizen text, so they are cleaned like it.
-  const user = `Complaint title: ${clean(c.title, 200) || '(none)'}
-Summary: ${clean(c.summary, 1000) || '(none)'}
-Category: ${clean(c.category, 100) || '(none)'}
-Location: ${clean(c.locationText, 300) || '(not given)'}
+  // Title, summary, location and the duplicate's title all come from citizens, so they sit inside the fence.
+  const user = `Category (from our list): ${clean(c.category, 100) || '(none)'}
 Photos/documents attached: ${c.evidenceCount}
-Possible duplicate: ${c.possibleDuplicate ? `${clean(c.possibleDuplicate.ticket_number, 40)} - ${clean(c.possibleDuplicate.title, 120)}` : 'none'}
-${fence('citizen_text', c.issueText)}
+${fence('citizen_text', [
+    `Title: ${c.title ?? '(none)'}`, `Summary: ${c.summary ?? '(none)'}`, `Location: ${c.locationText ?? '(not given)'}`,
+    `Possible duplicate: ${c.possibleDuplicate ? `${c.possibleDuplicate.ticket_number} - ${c.possibleDuplicate.title ?? ''}` : 'none'}`,
+    c.issueText ?? '',
+  ].join('\n'))}
 Conversation so far:
 ${thread || '(none)'}`
   return llmJson({

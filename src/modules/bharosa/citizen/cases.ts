@@ -15,6 +15,7 @@ import {
   type CitizenStatus,
 } from '../cases/events.js'
 import { createEscalation } from '../cases/escalations.js'
+import { postMessage } from '../aiflow/thread.js'
 import { suggestAuthorities } from '../directory/routing.js'
 import {
   citizenView,
@@ -271,6 +272,12 @@ export async function getMyCommunication(citizen: CitizenRow, commId: string) {
 /** Citizen replies to a team request (more info / documents). */
 export async function respondToCase(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) {
   const t = await loadOwnTicket(citizen, ticketId)
+  // AI-flow cases are answered in the bot thread so the reviewer sees the reply.
+  const flow = await dbQuery<{ flow: string }>(`SELECT flow FROM tickets WHERE id = $1`, [t.id])
+  if (flow.rows[0]?.flow === 'ai') {
+    await postMessage(citizen, t.id, body)
+    return { ok: true }
+  }
   const text = str(body.text, 4000)
   if (!text) throw new HttpError(400, 'text is required')
   if (t.stage === 'closed') throw new HttpError(409, 'Case is closed. Reopen it instead.')
