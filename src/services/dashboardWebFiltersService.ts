@@ -70,6 +70,13 @@ export interface ResolvedDashboardWebFilters {
 
 export type DashboardFlow = 'ai' | 'human'
 
+/** Reads ?flow=ai|human|all. Error text is for a 400. */
+export function parseDashboardFlowQuery(raw: unknown): { ok: true; flow: DashboardFlow | null } | { ok: false; error: string } {
+  const v = raw === undefined || raw === null ? '' : String(raw).trim().toLowerCase()
+  if (v && v !== 'ai' && v !== 'human' && v !== 'all') return { ok: false, error: 'flow must be ai, human or all' }
+  return { ok: true, flow: v === 'ai' || v === 'human' ? v : null }
+}
+
 /** `AND <alias>.flow = '…'` for the ?flow= filter, or '' for both. The value is whitelisted, so it is inlined. */
 export function dashboardFlowClause(flow: DashboardFlow | null | undefined, alias: string): string {
   return flow ? ` AND ${alias}.flow = '${flow === 'ai' ? 'ai' : 'human'}'` : ''
@@ -84,6 +91,7 @@ export interface ResolvedDashboardWebTerritoryFilters {
   scope: DashboardWebScopeMeta
   territoryIds: string[]
   includeNullTerritory: boolean
+  flow: DashboardFlow | null
 }
 
 export type DashboardWebFilterResult =
@@ -286,6 +294,9 @@ export async function resolveDashboardWebTerritoryChartFilters(
     parseInt(String(query.limit ?? defaultLimit), 10) || defaultLimit
   segmentLimit = Math.min(maxLimit, Math.max(1, segmentLimit))
 
+  const flowParsed = parseDashboardFlowQuery(query.flow)
+  if (!flowParsed.ok) return { ok: false, status: 400, error: flowParsed.error }
+
   let monthCount =
     parseInt(String(query.months ?? defaultMonths), 10) || defaultMonths
   monthCount = Math.min(maxMonths, Math.max(1, monthCount))
@@ -325,6 +336,7 @@ export async function resolveDashboardWebTerritoryChartFilters(
       },
       territoryIds: scope.territoryIds,
       includeNullTerritory: scope.includeNullTerritory,
+      flow: flowParsed.flow,
     },
   }
 }
@@ -361,11 +373,9 @@ export async function resolveDashboardWebChartFilters(
 
   const includeDescendants = parseBooleanQuery(query.include_descendants, true)
 
-  const flowRaw = query.flow === undefined || query.flow === null ? '' : String(query.flow).trim().toLowerCase()
-  if (flowRaw && flowRaw !== 'ai' && flowRaw !== 'human' && flowRaw !== 'all') {
-    return { ok: false, status: 400, error: 'flow must be ai, human or all' }
-  }
-  const flow: DashboardFlow | null = flowRaw === 'ai' || flowRaw === 'human' ? flowRaw : null
+  const flowParsed = parseDashboardFlowQuery(query.flow)
+  if (!flowParsed.ok) return { ok: false, status: 400, error: flowParsed.error }
+  const flow = flowParsed.flow
 
   let segmentLimit =
     parseInt(String(query.limit ?? defaultLimit), 10) || defaultLimit
@@ -511,6 +521,7 @@ export function buildDashboardWebTerritoryMeta(
     include_descendants: resolved.territory.include_descendants,
     months: resolved.monthCount,
     timezone: 'UTC',
+    flow: resolved.flow ?? 'all',
     ...extraFilters,
   }
   if (!options?.omitLimit) {
