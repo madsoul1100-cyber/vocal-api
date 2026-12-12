@@ -159,6 +159,28 @@ async function planCase(orgId: string, ticketId: string, lang: Lang, ctx: CaseCo
   await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'planner', body: renderPlanMessage(lang, plan.data, adv), language: lang, aiRunId: plan.runId })
 }
 
+/**
+ * After a "Not yet" with every earlier step finished: the Planner writes the steps still needed and they are added
+ * to the list. Once per "Not yet". Returns false (and changes nothing) when it is not needed or the Planner fails,
+ * so the caller falls back to the plain reply + "is it resolved?" question.
+ */
+async function replanAfterDecline(orgId: string, ticketId: string, lang: Lang, ctx: CaseContext): Promise<boolean> {
+  const ev = await dbQuery<{ declined: string | null; replanned: string | null }>(
+    `SELECT max(created_at) FILTER (WHERE event_type = 'ai_resolution_declined') AS declined,
+            max(created_at) FILTER (WHERE event_type = 'ai_replanned') AS replanned FROM case_events WHERE ticket_id = $1`, [ticketId])
+  const { declined, replanned } = ev.rows[0] ?? {}
+  if (!declined || (replanned && new Date(replanned) >= new Date(declined))) return false
+  const earlier = await listSubtasks(ticketId)
+  if (!earlier.length || earlier.some((s) => s.status === 'open')) return false
+  const plan = await retry(() => runPlannerBot(ctx, earlier))
+  if (!plan.ok) return false
+  const advice = await retry(() => runAdvisorBot(ctx, plan.data.subtasks))
+  const adv = advice.ok ? advice.data : null
+  await saveSubtasks(orgId, ticketId, plan.data, adv, { append: true })
+  await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'planner', body: renderPlanMessage(lang, plan.data, adv, true), language: lang, aiRunId: plan.runId })
+  return true
+}
+
 /** One locked review pass for an AI-flow ticket. Safe to call again for the same ticket. */
 export async function runCaseReview(orgId: string, ticketId: string): Promise<Record<string, unknown>> {
   const client = await getPool().connect()
@@ -248,7 +270,8 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
       return { handed_to_support: 'tracker_needs_human' }
     }
     await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'tracker', body: tracked.data.reply, language: lang, aiRunId: tracked.runId })
-    // After a "Not yet" the steps may all still be ticked: ask again, so the next round is not stuck on an un-ticking trick.
+    // After a "Not yet": new steps for what is still wrong; failing that, ask again (the steps may all still be ticked).
+    if (await replanAfterDecline(orgId, ticketId, lang, ctx)) return { decision: 'tracker_reply', replanned: true }
     const subs = await listSubtasks(ticketId)
     const ev = await dbQuery<{ declined: string | null; asked: string | null }>(
       `SELECT max(created_at) FILTER (WHERE event_type = 'ai_resolution_declined') AS declined,

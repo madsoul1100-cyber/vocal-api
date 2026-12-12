@@ -853,6 +853,29 @@ describe('Tracker, subtasks and the resolution loop', () => {
     assert.equal(((await getMyCase(citizenRow(citizenId), id, 'en')).status as { code: string }).code, 'resolved')
   })
 
+  it('after "not resolved" the Planner adds the steps still needed, and only once per "not resolved"', async () => {
+    reset()
+    const id = await planned()
+    await finishAll(id)
+    await thread.answerResolution(citizenRow(citizenId), id, { resolved: false, comment: 'The light is still off' })
+    script.planner = [{ subtasks: [{ title: 'Write to the senior engineer', description: 'x', who: 'authority' }] }]
+    script.advisor = [{ advice: [{ index: 0, steps: ['Send the earlier complaint number.'], uncertain: false }] }]
+    const out = await orch.runCaseReview(orgId, id)
+    assert.equal(out.replanned, true)
+    const subs = await q<{ title: string; status: string; sort_order: number }>(
+      `SELECT t.title, t.status, t.sort_order FROM tasks t JOIN task_tickets tt ON tt.task_id = t.id WHERE tt.ticket_id = $1 AND t.created_by_agent = 'planner' ORDER BY t.sort_order`, [id])
+    assert.equal(subs.length, 4)
+    assert.equal(subs[3].title, 'Write to the senior engineer')
+    assert.equal(subs[3].status, 'in_progress')
+    assert.deepEqual(subs.map((s) => s.sort_order), [0, 1, 2, 3], 'appended after the earlier steps')
+    const planner = calls.filter((c) => c.agent === 'planner').at(-1)!
+    assert.match(planner.system, /STILL NOT resolved/)
+    assert.match(planner.user, /Photograph the broken light \[done\]/)
+    const msgs = (await thread.getThread(citizenRow(citizenId), id)).messages
+    assert.ok(msgs.some((m) => m.bot === 'planner' && /next steps/i.test(m.body)))
+    assert.equal((await q(`SELECT 1 FROM case_events WHERE ticket_id = $1 AND event_type = 'ai_replanned'`, [id])).length, 1)
+  })
+
   it('"not resolved" gives the AI another round, and the second time a person takes over', async () => {
     reset()
     const id = await planned()
@@ -860,6 +883,7 @@ describe('Tracker, subtasks and the resolution loop', () => {
     const r1 = await thread.answerResolution(citizenRow(citizenId), id, { resolved: false, comment: 'The light is still off' })
     assert.deepEqual(r1, { closed: false, handed_to_support: false })
     assert.equal((await q(`SELECT 1 FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])).length, 1)
+    script.planner = ['http_error', 'http_error'] // re-planning fails: the plain reply + question must still work
     assert.deepEqual(await orch.runCaseReview(orgId, id), { decision: 'tracker_reply' })
     assert.equal((await thread.getThread(citizenRow(citizenId), id)).resolution_pending, true, 'asked again after the Tracker replied')
     await dropJobs(id)
@@ -951,6 +975,7 @@ describe('review fixes: races, resets and staff views', () => {
     const id = await planned()
     await finishAll(id)
     await thread.answerResolution(citizenRow(citizenId), id, { resolved: false })
+    script.planner = ['http_error', 'http_error'] // no re-plan here: this test is about the decline count
     await orch.runCaseReview(orgId, id)
     await dropJobs(id)
     const ids = await taskIds(id)

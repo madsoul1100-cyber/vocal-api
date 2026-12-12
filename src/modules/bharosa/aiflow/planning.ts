@@ -35,10 +35,14 @@ function caseBlock(c: CaseContext): string {
   ].join('\n'))
 }
 
-export async function runPlannerBot(c: CaseContext) {
+/** `earlier`: the steps already finished, when the citizen says the problem is still not resolved (re-planning). */
+export async function runPlannerBot(c: CaseContext, earlier?: { title: string; status: string }[]) {
   const policy = await getActivePolicy(c.orgId, 'planner')
+  const replan = earlier?.length
+    ? `The citizen says the problem is STILL NOT resolved although the earlier steps below are finished. Write only the NEW steps that are still needed (1 to 4). Do not repeat a finished step; try a different approach or a higher authority.\n`
+    : ''
   const system = `You are the Planner of Bharosa AI, an AI assistant that handles civic complaints in Telangana, India.
-Break the complaint into 1 to 6 concrete subtasks. A simple problem needs only 1 or 2. Each subtask is one action:
+${replan}Break the complaint into 1 to ${earlier?.length ? 4 : 6} concrete subtasks. A simple problem needs only 1 or 2. Each subtask is one action:
 who = "citizen" (collect proof, visit an office, confirm something), "authority" (a government department must act or be told), or
 "ai" (Bharosa AI will follow up or remind). Order them in the sequence they should happen.
 Write every title and description in ${LANGUAGE_NAME[c.language]}. Titles are short.
@@ -49,8 +53,10 @@ ${renderRules(policy)}
 ${GROUNDING_RULES}
 JSON shape: {"subtasks":[{"title":"","description":"","who":"citizen|authority|ai"}]}`
   return llmJson({
-    agent: 'planner', promptVersion: 'planner.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId,
-    language: c.language, system, user: caseBlock(c), schema: PlannerSchema, temperature: 0.2, maxTokens: 3000,
+    agent: 'planner', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId,
+    language: c.language, system, schema: PlannerSchema, temperature: 0.2, maxTokens: 3000,
+    user: earlier?.length ? `${caseBlock(c)}\nEarlier steps (finished):\n${fence('citizen_text', earlier.map((s, i) => `${i + 1}. ${s.title} [${s.status}]`).join('\n'))}` : caseBlock(c),
+    promptVersion: earlier?.length ? 'planner.replan.v1' : 'planner.v1',
   })
 }
 
@@ -82,18 +88,20 @@ export const hasPlan = async (ticketId: string): Promise<boolean> =>
  * Write the plan. Subtasks are `in_progress` with no owner and no due date on purpose: `unassigned` and
  * overdue tasks raise support escalations in the sweeps, and the AI flow has no workers (the sweeps also skip planner tasks).
  */
-export async function saveSubtasks(orgId: string, ticketId: string, plan: PlannerResult, advice: AdvisorResult | null): Promise<string[]> {
+export async function saveSubtasks(orgId: string, ticketId: string, plan: PlannerResult, advice: AdvisorResult | null, opts: { append?: boolean } = {}): Promise<string[]> {
   const ids: string[] = []
   // One transaction: a crash must never leave a half plan (hasPlan would then be true forever).
   const client = await getPool().connect()
   try {
     await client.query('BEGIN')
+    // Re-planning appends after the earlier steps, so the list keeps its order.
+    const start = opts.append ? Number((await client.query<{ n: string }>(`SELECT COALESCE(max(t.sort_order) + 1, 0)::text AS n FROM tasks t JOIN task_tickets tt ON tt.task_id = t.id WHERE tt.ticket_id = $1 AND t.created_by_agent = 'planner'`, [ticketId])).rows[0].n) : 0
     for (const [i, s] of plan.subtasks.entries()) {
     const a = advice?.advice.find((x) => x.index === i)
     const res = await client.query<{ id: string }>(
       `INSERT INTO tasks (organization_id, title, description, task_type, status, sort_order, created_by_agent, solution_json)
        VALUES ($1,$2,$3,$4,'in_progress',$5,'planner',$6) RETURNING id`,
-      [orgId, clean(s.title, 300), clean(s.description, 2000) || null, WHO_TO_TYPE[s.who], i,
+      [orgId, clean(s.title, 300), clean(s.description, 2000) || null, WHO_TO_TYPE[s.who], start + i,
         JSON.stringify({ who: s.who, steps: (a?.steps ?? []).map((x) => clean(x, 240)), uncertain: a ? a.uncertain : true })],
     )
     await client.query(`INSERT INTO task_tickets (task_id, ticket_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [res.rows[0].id, ticketId])
@@ -107,22 +115,23 @@ export async function saveSubtasks(orgId: string, ticketId: string, plan: Planne
     client.release()
   }
   await recordCaseEvent({
-    orgId, ticketId, type: 'ai_plan_created', actorType: 'ai_agent', actorLabel: 'planner', visibility: 'internal',
-    reason: `AI plan with ${ids.length} subtask(s)`, data: { task_ids: ids },
+    orgId, ticketId, type: opts.append ? 'ai_replanned' : 'ai_plan_created', actorType: 'ai_agent', actorLabel: 'planner', visibility: 'internal',
+    reason: `AI ${opts.append ? 're-plan' : 'plan'} with ${ids.length} subtask(s)`, data: { task_ids: ids },
   })
   return ids
 }
 
 const PLAN_INTRO = { en: 'Here is the plan for your case:', te: 'మీ కేసు కోసం ప్రణాళిక ఇది:' } as const
+const NEXT_STEPS_INTRO = { en: 'Thank you for telling us. Here are the next steps:', te: 'తెలియజేసినందుకు ధన్యవాదాలు. తదుపరి దశలు ఇవి:' } as const
 const UNSURE = { en: '(please double-check this one)', te: '(దయచేసి దీన్ని మళ్లీ సరిచూసుకోండి)' } as const
 
 /** The thread message that shows the plan to the citizen, built in code from validated bot output. */
-export function renderPlanMessage(lang: 'te' | 'en', plan: PlannerResult, advice: AdvisorResult | null): string {
+export function renderPlanMessage(lang: 'te' | 'en', plan: PlannerResult, advice: AdvisorResult | null, nextSteps = false): string {
   // Same cleaning as saveSubtasks, so the thread and the step list always agree.
   const lines = plan.subtasks.map((s, i) => {
     const a = advice?.advice.find((x) => x.index === i)
     const steps = (a?.steps ?? []).map((x) => `   - ${clean(x, 240)}`).join('\n')
     return `${i + 1}. ${clean(s.title, 300)}${a?.uncertain ? ` ${UNSURE[lang]}` : ''}${steps ? `\n${steps}` : ''}`
   })
-  return [PLAN_INTRO[lang], ...lines].join('\n')
+  return [(nextSteps ? NEXT_STEPS_INTRO : PLAN_INTRO)[lang], ...lines].join('\n')
 }
