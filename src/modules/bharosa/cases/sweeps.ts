@@ -117,7 +117,7 @@ export async function sweepEscalations(orgId: string): Promise<Record<string, nu
     `SELECT t.id, t.title, u.full_name AS owner_name,
             (SELECT tt.ticket_id FROM task_tickets tt WHERE tt.task_id = t.id LIMIT 1) AS ticket_id
      FROM tasks t LEFT JOIN users u ON u.id = t.owner_user_id
-     WHERE t.organization_id = $1 AND t.status IN ('unassigned','assigned','picked_up','in_progress') AND t.due_at IS NOT NULL
+     WHERE t.organization_id = $1 AND t.status IN ('unassigned','assigned','picked_up','in_progress') AND t.due_at IS NOT NULL AND COALESCE(t.created_by_agent,'') <> 'planner'
        AND t.due_at + make_interval(secs => t.sla_paused_seconds) < now()
      LIMIT 200`,
     [orgId],
@@ -134,7 +134,7 @@ export async function sweepEscalations(orgId: string): Promise<Record<string, nu
     `SELECT t.id, t.title, t.status, (SELECT tt.ticket_id FROM task_tickets tt WHERE tt.task_id = t.id LIMIT 1) AS ticket_id
      FROM tasks t
      WHERE t.organization_id = $1 AND t.status IN ('assigned','picked_up','in_progress')
-       AND t.updated_at < now() - make_interval(hours => $2::int)
+       AND COALESCE(t.created_by_agent,'') <> 'planner' AND t.updated_at < now() - make_interval(hours => $2::int)
      LIMIT 200`,
     [orgId, settings.escalation.taskInactivityHours],
   )
@@ -148,7 +148,7 @@ export async function sweepEscalations(orgId: string): Promise<Record<string, nu
 
   const unassigned = await dbQuery<{ id: string; title: string; ticket_id: string | null }>(
     `SELECT t.id, t.title, (SELECT tt.ticket_id FROM task_tickets tt WHERE tt.task_id = t.id LIMIT 1) AS ticket_id
-     FROM tasks t WHERE t.organization_id = $1 AND t.status = 'unassigned' AND t.created_at < now() - interval '24 hours' LIMIT 200`,
+     FROM tasks t WHERE t.organization_id = $1 AND t.status = 'unassigned' AND COALESCE(t.created_by_agent,'') <> 'planner' AND t.created_at < now() - interval '24 hours' LIMIT 200`,
     [orgId],
   )
   for (const t of unassigned.rows) {

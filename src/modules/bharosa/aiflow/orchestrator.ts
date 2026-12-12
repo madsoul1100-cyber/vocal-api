@@ -7,6 +7,7 @@ import { getBharosaSettings } from '../settings.js'
 import { budgetExceeded } from './budget.js'
 import { sendSupportAlert } from './alerts.js'
 import { runReviewerBot, runSafetyBot, type CaseContext } from './bots.js'
+import { hasPlan, renderPlanMessage, runAdvisorBot, runPlannerBot, saveSubtasks } from './planning.js'
 
 type Lang = 'te' | 'en'
 
@@ -111,7 +112,7 @@ async function closeCase(ticketId: string, subStatus: string, outcome: string, r
 /** Hand the case to customer support: escalation + a citizen message + (optionally) a status change. */
 async function handToSupport(a: {
   orgId: string; ticketId: string; lang: Lang; trigger: EscalationTrigger; reason: string; message: string
-  subStatus?: string; bot?: 'safety' | 'reviewer'; aiRunId?: string | null
+  subStatus?: string; bot?: 'safety' | 'reviewer' | 'planner'; aiRunId?: string | null
 }) {
   const escalationId = await createEscalation({
     orgId: a.orgId, ticketId: a.ticketId, target: 'gro', trigger: a.trigger, reason: a.reason,
@@ -123,6 +124,19 @@ async function handToSupport(a: {
   const sub = a.subStatus ?? 'support_required_from_specialist'
   const stage = sub === 'critical_immediate_attention' ? 'to_do' : sub === 'support_required_from_specialist' ? 'in_progress' : 'on_hold'
   await setStage(a.ticketId, stage, sub, `AI flow: ${a.reason}`)
+}
+
+/** Planner then Advisor. A failed Planner hands the case to support; a failed Advisor only leaves the steps marked "double-check". */
+async function planCase(orgId: string, ticketId: string, lang: Lang, ctx: CaseContext): Promise<void> {
+  const plan = await retry(() => runPlannerBot(ctx))
+  if (!plan.ok) {
+    await handToSupport({ orgId, ticketId, lang, trigger: 'ai_failure', reason: `Planner bot failed: ${plan.error}`.slice(0, 500), message: AI_TROUBLE[lang], bot: 'planner' })
+    return
+  }
+  const advice = await retry(() => runAdvisorBot(ctx, plan.data.subtasks))
+  const adv = advice.ok ? advice.data : null
+  await saveSubtasks(orgId, ticketId, plan.data, adv)
+  await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'planner', body: renderPlanMessage(lang, plan.data, adv), language: lang, aiRunId: plan.runId })
 }
 
 /** One locked review pass for an AI-flow ticket. Safe to call again for the same ticket. */
@@ -220,8 +234,8 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
   switch (r.decision) {
     case 'accept':
       await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })
-      // Out of "waiting for the citizen"; the Planner (Phase 2) takes over from here.
       await setStage(ticketId, 'in_progress', 'citizen_contacted', 'AI reviewer accepted the complaint')
+      if (!(await hasPlan(ticketId))) await planCase(orgId, ticketId, lang, ctx)
       break
     case 'out_of_scope':
       await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })

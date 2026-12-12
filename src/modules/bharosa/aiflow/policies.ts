@@ -27,8 +27,23 @@ const DEFAULTS: Record<FlowBot, BotPolicy['rules']> = {
     ],
     tone: 'Polite, short, plain words. Reply in the citizen language.',
   },
-  planner: {},
-  advisor: {},
+  planner: {
+    acceptance: [
+      'Each subtask is one concrete action that the citizen or a kind of government department can do.',
+      'Use as few subtasks as the problem needs (1 to 6).',
+    ],
+    never: [
+      'Never invent officer names, phone numbers, laws, scheme names, fees or deadlines.',
+      'Never promise that a department will act or by when.',
+    ],
+  },
+  advisor: {
+    acceptance: ['Steps are things the citizen can do or ask for: collect proof, tell the right department, follow up.'],
+    never: [
+      'Never give legal advice or guarantee a result.',
+      'Never invent contacts, laws or office names; say what to check instead.',
+    ],
+  },
   tracker: {},
 }
 

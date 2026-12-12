@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Vocal - Full database schema (auto-generated)
--- Generated: 2026-12-12T11:04:15.247Z
--- Source: db/migrations/*.sql (27 files)
+-- Generated: 2026-12-12T11:30:55.143Z
+-- Source: db/migrations/*.sql (28 files)
 --
 -- Run this ENTIRE file in one go (pgAdmin Query Tool → Execute/▶).
 -- Do NOT run migration files one by one.
@@ -2314,3 +2314,9 @@ ALTER TABLE escalations ADD COLUMN IF NOT EXISTS alerted_at timestamptz;
 ALTER TABLE escalations ADD COLUMN IF NOT EXISTS realerted_at timestamptz;
 CREATE INDEX IF NOT EXISTS escalations_ai_open_idx ON escalations(organization_id, created_at)
   WHERE status = 'open' AND dedupe_key LIKE 'aiflow:%';
+
+
+-- >>> 028_ai_subtasks.sql
+
+-- AI-only flow: the Advisor's steps for a subtask live next to the task the Planner created.
+ALTER TABLE tasks ADD COLUMN IF NOT EXISTS solution_json jsonb;
