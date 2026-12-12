@@ -139,11 +139,6 @@ export function ticketAttachmentStorageBackend(): 's3' {
   return 's3'
 }
 
-/** Path relative to `/v2` mount — e.g. `${VITE_API_BASE_URL}${path}` → `http://localhost:3001/v2/tickets/.../media`. */
-export function ticketAttachmentMediaPath(ticketId: string, attachmentId: string): string {
-  return `/tickets/${ticketId}/attachments/${attachmentId}/media`
-}
-
 export async function readTicketAttachmentObject(
   storagePath: string,
 ): Promise<{ data: Buffer; contentType: string } | null> {

@@ -26,20 +26,12 @@ export interface DbQuery<R = any[]> extends PromiseLike<DbResponse<R>> {
   delete(opts?: any): DbQuery<R>
   eq(column: string, value: any): DbQuery<R>
   neq(column: string, value: any): DbQuery<R>
-  gt(column: string, value: any): DbQuery<R>
-  gte(column: string, value: any): DbQuery<R>
   lt(column: string, value: any): DbQuery<R>
-  lte(column: string, value: any): DbQuery<R>
-  like(column: string, pattern: string): DbQuery<R>
   ilike(column: string, pattern: string): DbQuery<R>
   is(column: string, value: any): DbQuery<R>
   in(column: string, values: any[]): DbQuery<R>
   not(column: string, operator: string, value: any): DbQuery<R>
   or(filters: string, opts?: any): DbQuery<R>
-  contains(column: string, value: any): DbQuery<R>
-  overlaps(column: string, value: any): DbQuery<R>
-  filter(column: string, operator: string, value: any): DbQuery<R>
-  match(query: Record<string, any>): DbQuery<R>
   order(column: string, opts?: any): DbQuery<R>
   range(from: number, to: number): DbQuery<R>
   limit(count: number, opts?: any): DbQuery<R>
@@ -49,7 +41,8 @@ export interface DbQuery<R = any[]> extends PromiseLike<DbResponse<R>> {
 
 /**
  * Query-builder style client (`.from().select().eq()`, `.rpc()`) backed by PostgreSQL.
- * The adapter in `postgresCompat/builder.ts` implements the subset of methods in use.
+ * Only methods implemented by the adapter in `postgresCompat/builder.ts` are declared, so
+ * calling an unsupported one is a compile error rather than a runtime "not a function".
  */
 export interface DbClient {
   from(table: string): DbQuery

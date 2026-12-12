@@ -310,7 +310,7 @@ router.post(
   res.status(201).json({ ok: true, ...result.result })
 })
 
-/** Stream attachment bytes (local disk / S3). Use `preview_url` from list when on RDS without S3. */
+/** Stream attachment bytes from S3. Prefer `preview_url` from the list endpoint. */
 router.get('/:id/attachments/:attachmentId/media', requireAuth, async (req, res) => {
   const user = (req as typeof req & { vocalUser: Awaited<ReturnType<typeof getCurrentVocalUser>> })
     .vocalUser

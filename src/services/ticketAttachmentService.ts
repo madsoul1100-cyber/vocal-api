@@ -3,10 +3,12 @@ import { dbQuery } from '@/lib/db.js'
 import {
   createTicketAttachmentUploadUrl,
   isValidTicketAttachmentStoragePath,
+  parseTicketAttachmentStorageRef,
   readTicketAttachmentObject,
   resolveTicketAttachmentPreviewUrl,
   signedUrlFor,
   signedUrlsFor,
+  ticketAttachmentStorageRef,
   type TicketAttachmentUploadUrlResult,
   uploadWorkerAttachment,
   validateTicketUploadSize,
@@ -622,6 +624,9 @@ export async function completeTicketAttachmentUpload(
     return { error: 'File not found in storage — upload may have failed or expired', status: 400 }
   }
 
+  // Store one canonical form (`s3:<key>`) so the same object cannot be referenced twice.
+  const canonicalPath = ticketAttachmentStorageRef(parseTicketAttachmentStorageRef(storage_path).key)
+
   const dbClient = createDbClient()
   let note: TicketNoteItem | null = null
   let attachment: TicketAttachmentItem | null = null
@@ -646,7 +651,7 @@ export async function completeTicketAttachmentUpload(
     .insert({
       ticket_id: ticketId,
       file_name,
-      storage_path,
+      storage_path: canonicalPath,
       mime_type,
       file_size_bytes,
       attachment_type: attType,
@@ -662,7 +667,7 @@ export async function completeTicketAttachmentUpload(
   const preview_url = await resolveTicketAttachmentPreviewUrl(
     ticketId,
     row.id as string,
-    storage_path,
+    canonicalPath,
   )
   attachment = {
     id: row.id as string,

@@ -15,6 +15,7 @@ import {
   deleteStaffStorageObject,
   inspectStaffS3Object,
   isValidStaffStoragePathForOrg,
+  normalizeStaffStorageRef,
   PROFILE_IMAGE_MIMES,
   signedUrlForStaffStorage,
   verifyStaffStorageObject,
@@ -139,7 +140,7 @@ export async function issueOwnPhotoUploadUrl(
 
 /**
  * Stricter than `isValidStaffStoragePathForOrg`: that check lets `/` and `..` through
- * in the filename part, which on local-disk storage could resolve to another file
+ * in the filename part, which a path-based reader could resolve to another file
  * (e.g. a KYC document). A self-uploaded photo key has no path separators after the
  * profile prefix.
  */
@@ -151,6 +152,12 @@ export function isSafeOwnPhotoPath(storagePath: string, orgId: string): boolean 
   return !key.slice(prefix.length).includes('/')
 }
 
+/** Both spellings of one stored object (`s3:<key>` and the bare key) for DB lookups. */
+function refForms(path: string): string[] {
+  const canonical = normalizeStaffStorageRef(path)
+  return [canonical, canonical.slice(3)]
+}
+
 /**
  * Delete the photo this user just replaced so it does not linger in storage.
  * Best-effort: never fails the edit. Only touches this org's own profile-photo keys,
@@ -158,14 +165,14 @@ export function isSafeOwnPhotoPath(storagePath: string, orgId: string): boolean 
  */
 async function removeReplacedPhoto(user: SelfUser, newPath: string): Promise<void> {
   const old = typeof user.image_url === 'string' ? user.image_url.trim() : ''
-  if (!old || old === newPath) return
+  if (!old || normalizeStaffStorageRef(old) === normalizeStaffStorageRef(newPath)) return
   if (isDefaultStaffProfilePath(old)) return
   if (!isSafeOwnPhotoPath(old, user.organization_id)) return
   try {
     const { data: others } = await createDbClient()
       .from('users')
       .select('id')
-      .eq('image_url', old)
+      .in('image_url', refForms(old))
       .neq('id', user.id)
       .limit(1)
     if (others && others.length > 0) return
@@ -181,8 +188,10 @@ export async function completeOwnPhotoUpload(
 ): Promise<
   { ok: true; image_url: string; profile_image_url: string | null } | ({ ok: false } & Failure)
 > {
-  const storage_path = input.storage_path?.trim()
-  if (!storage_path) return { ok: false, status: 400, error: 'storage_path required' }
+  const rawPath = input.storage_path?.trim()
+  if (!rawPath) return { ok: false, status: 400, error: 'storage_path required' }
+  // One canonical spelling (`s3:<key>`): a bare key must not alias an existing photo.
+  const storage_path = normalizeStaffStorageRef(rawPath)
   if (!isValidStaffStoragePathForOrg(storage_path, user.organization_id, 'profile')) {
     return {
       ok: false,
@@ -202,7 +211,7 @@ export async function completeOwnPhotoUpload(
   const { data: owners, error: ownerErr } = await createDbClient()
     .from('users')
     .select('id')
-    .eq('image_url', storage_path)
+    .in('image_url', refForms(storage_path))
     .neq('id', user.id)
     .limit(1)
   if (ownerErr) return { ok: false, status: 500, error: 'Could not update profile photo' }

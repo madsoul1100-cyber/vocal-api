@@ -157,7 +157,7 @@ export async function uploadStaffProfileImage(args: {
   mime: string
   originalName: string
 }): Promise<{ storage_path: string } | { error: string }> {
-  if (!IMAGE_MIMES.has(args.mime)) {
+  if (!PROFILE_IMAGE_MIMES.has(args.mime)) {
     return { error: 'Profile image must be JPEG, PNG, or WebP' }
   }
   if (args.buffer.length > STAFF_PROFILE_IMAGE_MAX_BYTES) {
@@ -248,10 +248,6 @@ export async function signedUrlForStaffStorage(
   } catch {
     return null
   }
-}
-
-export function staffStorageBackend(): 's3' {
-  return 's3'
 }
 
 /** Read object bytes for API streaming. */

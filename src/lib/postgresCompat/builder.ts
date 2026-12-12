@@ -215,6 +215,8 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
   private upsertRow?: Record<string, unknown>
   private upsertConflict?: string
   private wantDelete = false
+  /** `.select()` was chained (e.g. after `.update()`): return the affected rows. */
+  private selectRequested = false
 
   constructor(
     private table: string,
@@ -223,6 +225,7 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
   ) {}
 
   select(cols: string, opts?: { count?: 'exact' }) {
+    this.selectRequested = true
     this.selectCols = cols
     if (opts?.count === 'exact') this.countExact = true
     return this
@@ -265,7 +268,8 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
   }
 
   not(col: string, op: string, val: unknown) {
-    if (op === 'is') this.filters.push({ kind: 'not_is', col, val })
+    if (op !== 'is') throw new Error(`Unsupported not() operator: ${op}`)
+    this.filters.push({ kind: 'not_is', col, val })
     return this
   }
 
@@ -290,6 +294,7 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
   }
 
   order(col: string, opts?: { ascending?: boolean }) {
+    if (!/^[a-z_][a-z0-9_]*$/i.test(col)) throw new Error(`Invalid order column: ${col}`)
     this.orderCol = col
     this.orderAsc = opts?.ascending !== false
     return this
@@ -387,9 +392,26 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
     const vals = cols.map((c) => formatPgValue(row[c], c))
     const set = cols.map((c, i) => setClauseFragment(c, i + 1)).join(', ')
     const { sql: where, params: wParams } = buildWhere(this.filters, vals.length + 1)
-    const sql = `UPDATE ${this.table} SET ${set} WHERE ${where}`
-    await dbQuery(sql, [...vals, ...wParams])
-    return { data: null, error: null }
+    if (!this.selectRequested) {
+      await dbQuery(`UPDATE ${this.table} SET ${set} WHERE ${where}`, [...vals, ...wParams])
+      return { data: null, error: null }
+    }
+
+    // `.update(...).select(...)`: return the updated rows (with any embeds). Update first,
+    // then re-select by primary key so the shared select/embed logic applies.
+    const res = await dbQuery<{ id: string }>(
+      `UPDATE ${this.table} SET ${set} WHERE ${where} RETURNING id`,
+      [...vals, ...wParams],
+    )
+    const ids = res.rows.map((r) => r.id)
+    if (ids.length === 0) {
+      if (this.wantSingle === 'single') {
+        return { data: null, error: { message: 'No rows', code: 'PGRST116' } }
+      }
+      return { data: (this.wantSingle === 'maybe' ? null : []) as T | null, error: null }
+    }
+    this.filters = [{ kind: 'in', col: 'id', vals: ids }]
+    return this.runSelect()
   }
 
   private async runDelete(): Promise<DbResult<T>> {
@@ -436,7 +458,10 @@ export class PostgresTableQuery<T = Record<string, unknown>> {
       const res = await dbQuery(baseSql, params)
       if (this.countExact) {
         const countRes = await dbQuery<{ c: string }>(
-          `SELECT COUNT(*)::text AS c FROM users u WHERE ${where}`,
+          `SELECT COUNT(*)::text AS c FROM users u
+           INNER JOIN roles r ON r.id = u.role_id
+           INNER JOIN organizations o ON o.id = u.organization_id
+           WHERE ${where}`,
           params.slice(0, filterParams),
         )
         return this.finishSelect(res.rows as T[], Number(countRes.rows[0]?.c ?? 0))
