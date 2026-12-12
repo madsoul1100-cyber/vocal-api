@@ -1011,3 +1011,39 @@ describe('review fixes: races, resets and staff views', () => {
     await q(`DELETE FROM jobs WHERE job_type = 'post_case_create' AND payload->>'ticket_id' = $1`, [id])
   })
 })
+
+describe('dashboard: flow filter and comparison', () => {
+  const filters = (flow: 'ai' | 'human' | null) => ({
+    dateRange: { from: '2000-01-01', to: '2100-01-01', createdFrom: new Date('2000-01-01'), createdTo: new Date('2100-01-01') },
+    territory: { territory_id: '', territory_name: '', territory_level: '', include_descendants: true },
+    rawTerritoryId: null, segmentLimit: 1, scope: { role: 'super_admin', auto_scoped_territory_id: null },
+    territoryIds: [] as string[], includeNullTerritory: true, flow,
+  })
+
+  it('counts AI and human tickets separately, and a bad flow value is rejected', async () => {
+    reset()
+    const { getDashboardWebKpis } = await import('../src/services/dashboardWebKpisService.js')
+    const { getDashboardWebFlowComparison } = await import('../src/services/dashboardFlowComparisonService.js')
+    const { resolveDashboardWebChartFilters } = await import('../src/services/dashboardWebFiltersService.js')
+    const created = async (flow: 'ai' | 'human' | null) => (await getDashboardWebKpis(orgId, filters(flow) as never)).metrics.tickets_created.count
+    // Earlier tests leave tickets behind until teardown, so compare against a baseline.
+    const base = { all: await created(null), ai: await created('ai'), human: await created('human') }
+    const baseCmp = await getDashboardWebFlowComparison(orgId, filters(null) as never)
+    const aiId = await newTicket()
+    const humanId = await newTicket()
+    await q(`UPDATE tickets SET flow = 'human' WHERE id = $1`, [humanId])
+    await q(`UPDATE tickets SET territory_id = NULL WHERE id = ANY($1::uuid[])`, [[aiId, humanId]])
+    await q(`DELETE FROM jobs WHERE job_type IN ('ai_case_review','post_case_create')`)
+
+    assert.equal(await created(null), base.all + 2)
+    assert.equal(await created('ai'), base.ai + 1)
+    assert.equal(await created('human'), base.human + 1)
+
+    const cmp = await getDashboardWebFlowComparison(orgId, filters('ai') as never)
+    assert.equal(cmp.flows.ai.created, baseCmp.flows.ai.created + 1, 'comparison ignores the flow filter')
+    assert.equal(cmp.flows.human.created, baseCmp.flows.human.created + 1)
+
+    const bad = await resolveDashboardWebChartFilters({ id: 'x', organization_id: orgId, roles: { name: 'super_admin' } }, { from: '2026-01-01', to: '2026-01-31', flow: 'robot' })
+    assert.equal(bad.ok, false)
+  })
+})

@@ -64,6 +64,15 @@ export interface ResolvedDashboardWebFilters {
   /** Ticket territory_id values that match the filter (empty = no matches). */
   territoryIds: string[]
   includeNullTerritory: boolean
+  /** Only tickets of this flow (`tickets.flow`); null = both. */
+  flow: DashboardFlow | null
+}
+
+export type DashboardFlow = 'ai' | 'human'
+
+/** `AND <alias>.flow = '…'` for the ?flow= filter, or '' for both. The value is whitelisted, so it is inlined. */
+export function dashboardFlowClause(flow: DashboardFlow | null | undefined, alias: string): string {
+  return flow ? ` AND ${alias}.flow = '${flow === 'ai' ? 'ai' : 'human'}'` : ''
 }
 
 /** Territory-only filters for charts that ignore the dashboard date picker. */
@@ -352,6 +361,12 @@ export async function resolveDashboardWebChartFilters(
 
   const includeDescendants = parseBooleanQuery(query.include_descendants, true)
 
+  const flowRaw = query.flow === undefined || query.flow === null ? '' : String(query.flow).trim().toLowerCase()
+  if (flowRaw && flowRaw !== 'ai' && flowRaw !== 'human' && flowRaw !== 'all') {
+    return { ok: false, status: 400, error: 'flow must be ai, human or all' }
+  }
+  const flow: DashboardFlow | null = flowRaw === 'ai' || flowRaw === 'human' ? flowRaw : null
+
   let segmentLimit =
     parseInt(String(query.limit ?? defaultLimit), 10) || defaultLimit
   segmentLimit = Math.min(maxLimit, Math.max(1, segmentLimit))
@@ -389,6 +404,7 @@ export async function resolveDashboardWebChartFilters(
       autoScopedTerritoryId: scope.autoScopedTerritoryId,
       territoryIds: scope.territoryIds,
       includeNullTerritory: scope.includeNullTerritory,
+      flow,
     }),
   }
 }
@@ -407,6 +423,7 @@ function buildResolvedFilters(input: {
   autoScopedTerritoryId: string | null
   territoryIds: string[]
   includeNullTerritory: boolean
+  flow: DashboardFlow | null
 }): ResolvedDashboardWebFilters {
   return {
     dateRange: {
@@ -429,6 +446,7 @@ function buildResolvedFilters(input: {
     },
     territoryIds: input.territoryIds,
     includeNullTerritory: input.includeNullTerritory,
+    flow: input.flow,
   }
 }
 
@@ -455,6 +473,7 @@ export function buildDashboardWebMeta(
     include_descendants: resolved.territory.include_descendants,
     from: resolved.dateRange.from,
     to: resolved.dateRange.to,
+    flow: resolved.flow ?? 'all',
     ...extraFilters,
   }
   if (!options?.omitLimit) {
@@ -508,25 +527,26 @@ export function buildDashboardWebTerritoryMeta(
 
 /** SQL territory predicate for tickets alias (e.g. `t`). Returns FALSE when no IDs and no null allowance. */
 export function buildDashboardWebTerritorySqlClause(
-  resolved: Pick<ResolvedDashboardWebFilters, 'territoryIds' | 'includeNullTerritory'>,
+  resolved: Pick<ResolvedDashboardWebFilters, 'territoryIds' | 'includeNullTerritory'> & { flow?: DashboardFlow | null },
   alias: string,
   paramIndex: number,
 ): { clause: string; params: unknown[] } {
   const { territoryIds, includeNullTerritory } = resolved
+  const flowSql = dashboardFlowClause(resolved.flow, alias)
   if (territoryIds.length === 0 && !includeNullTerritory) {
     return { clause: 'FALSE', params: [] }
   }
   if (territoryIds.length === 0) {
-    return { clause: `${alias}.territory_id IS NULL`, params: [] }
+    return { clause: `${alias}.territory_id IS NULL${flowSql}`, params: [] }
   }
   if (includeNullTerritory) {
     return {
-      clause: `(${alias}.territory_id IS NULL OR ${alias}.territory_id = ANY($${paramIndex}::uuid[]))`,
+      clause: `(${alias}.territory_id IS NULL OR ${alias}.territory_id = ANY($${paramIndex}::uuid[]))${flowSql}`,
       params: [territoryIds],
     }
   }
   return {
-    clause: `${alias}.territory_id = ANY($${paramIndex}::uuid[])`,
+    clause: `${alias}.territory_id = ANY($${paramIndex}::uuid[])${flowSql}`,
     params: [territoryIds],
   }
 }

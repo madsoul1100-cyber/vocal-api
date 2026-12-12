@@ -19,6 +19,7 @@ import {
   getWorkerLeaderboard,
   parseWorkerLeaderboardMetric,
 } from '@/services/dashboardWorkerLeaderboardService.js'
+import { getDashboardWebFlowComparison } from '@/services/dashboardFlowComparisonService.js'
 import { getDashboardWebKpis } from '@/services/dashboardWebKpisService.js'
 import { getCategoryMonthlyChart } from '@/services/dashboardCategoryMonthlyChartService.js'
 import { getStageMonthlyChart } from '@/services/dashboardStageMonthlyChartService.js'
@@ -206,6 +207,26 @@ router.get('/charts/territory-heatmap', requireAuth, async (req, res) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Chart query failed'
     res.status(500).json({ error: message })
+  }
+})
+
+/** Human flow vs AI flow side by side (date + territory scoped; ?flow is ignored). */
+router.get('/charts/flow-comparison', requireAuth, async (req, res) => {
+  const user = vocalUser(req)
+  const access = assertDashboardWebChartAccess(user.roles?.name)
+  if (!access.ok) {
+    res.status(access.status).json({ error: access.error })
+    return
+  }
+  const resolved = await resolveDashboardWebChartFilters(user, req.query as Record<string, unknown>, { defaultLimit: 1, maxLimit: 1 })
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error })
+    return
+  }
+  try {
+    res.json(await getDashboardWebFlowComparison(user.organization_id, resolved.filters))
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Chart query failed' })
   }
 })
 

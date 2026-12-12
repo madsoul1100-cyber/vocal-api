@@ -2,6 +2,7 @@ import { dbQuery } from '@/lib/db.js'
 import {
   buildDashboardWebMeta,
   type ResolvedDashboardWebFilters,
+  dashboardFlowClause,
 } from '@/services/dashboardWebFiltersService.js'
 
 export interface TicketCategoryChartSegment {
@@ -193,6 +194,7 @@ async function aggregateCategoryCountsPg(
     params.push(territoryIds)
     territoryClause = 't.territory_id = ANY($4::uuid[])'
   }
+  territoryClause += dashboardFlowClause(resolved.flow, 't')
 
   const res = await dbQuery<{ category_id: string | null; category_name: string | null; c: string }>(
     `SELECT top.id AS category_id, top.name AS category_name, COUNT(*)::text AS c

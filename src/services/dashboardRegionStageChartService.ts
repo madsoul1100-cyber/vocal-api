@@ -11,6 +11,7 @@ import { loadOrgTerritoryRowsCached } from '@/services/territoryService.js'
 import {
   buildDashboardWebMeta,
   type ResolvedDashboardWebFilters,
+  dashboardFlowClause,
 } from '@/services/dashboardWebFiltersService.js'
 
 export const TICKET_STAGE_SEGMENT_ORDER: TicketStage[] = [
@@ -155,7 +156,7 @@ async function fetchTicketTerritoryStageCountsPg(
        AND t.created_at >= $2
        AND t.created_at <= $3
        AND t.territory_id IS NOT NULL
-       AND t.territory_id = ANY($4::uuid[])
+       AND t.territory_id = ANY($4::uuid[])${dashboardFlowClause(resolved.flow, 't')}
      GROUP BY t.territory_id, t.stage`,
     [
       orgId,
