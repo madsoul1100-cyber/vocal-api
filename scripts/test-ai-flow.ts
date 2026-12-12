@@ -660,3 +660,13 @@ describe('reopen with a hand-over still open', () => {
     assert.equal((await q(`SELECT 1 FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])).length, 0)
   })
 })
+
+describe('citizen case detail', () => {
+  it('tells the app which flow a case is in', async () => {
+    const { getMyCase } = await import('../src/modules/bharosa/citizen/cases.js')
+    const ai = await newTicket('ai')
+    const human = await newTicket('human')
+    assert.equal((await getMyCase(citizenRow(citizenId), ai, 'en')).flow, 'ai')
+    assert.equal((await getMyCase(citizenRow(citizenId), human, 'en')).flow, 'human')
+  })
+})

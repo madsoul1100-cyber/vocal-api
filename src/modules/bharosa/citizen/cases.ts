@@ -53,12 +53,13 @@ interface CitizenTicketRow {
   citizen_feedback_json: Record<string, unknown> | null
   public_status_enabled: boolean
   structured_facts_json: Record<string, unknown> | null
+  flow: string
 }
 
 const TICKET_SELECT = `t.id, t.organization_id, t.ticket_number, t.title, t.normalized_summary, t.original_issue_text, t.stage, t.sub_status,
   t.outcome, t.verification_status, t.routing_status, t.language, t.location_text, c.name AS category_name, tr.name AS area_name,
   t.severity, t.created_at, t.updated_at, t.closed_at, t.reopened_count, t.citizen_feedback_json, t.public_status_enabled,
-  t.structured_facts_json`
+  t.structured_facts_json, t.flow`
 
 const TICKET_FROM = `FROM tickets t
   LEFT JOIN issue_categories c ON c.id = t.category_id
@@ -171,6 +172,7 @@ export async function getMyCase(citizen: CitizenRow, ticketId: string, lang: Lan
     updated_at: t.updated_at,
     closed_at: t.closed_at,
     status: statusBlock(t, lang),
+    flow: t.flow, // 'ai' cases have a bot thread (GET /cases/:id/thread); 'human' cases do not
     verification_status: t.verification_status,
     routing_status: t.routing_status,
     actions: {
