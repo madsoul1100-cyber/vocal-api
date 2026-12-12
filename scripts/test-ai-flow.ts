@@ -670,3 +670,33 @@ describe('citizen case detail', () => {
     assert.equal((await getMyCase(citizenRow(citizenId), human, 'en')).flow, 'human')
   })
 })
+
+describe('customer support on an AI case', () => {
+  it('replies in the thread, acknowledges the hand-over, then converts the case to the human flow', async () => {
+    reset()
+    const sup = await import('../src/modules/bharosa/aiflow/support.js')
+    const user = (await q<{ id: string }>(`SELECT id FROM users WHERE organization_id = $1 LIMIT 1`, [orgId]))[0]
+    assert.ok(user, 'a seeded staff user is needed')
+    const staff = { id: user.id, organization_id: orgId }
+    script.safety = [{ verdict: 'needs_human', category: 'emergency', reason: 'live wire', confidence: 1 }]
+    const id = await newTicket()
+    await orch.runCaseReview(orgId, id)
+    assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND status = 'open'`, [id])).length, 1)
+
+    await sup.supportReply(staff, id, { text: 'We are sending an electrician now. Please stay away from the wire.' })
+    assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND status = 'acknowledged'`, [id])).length, 1)
+    const seen = await thread.getThread(citizenRow(citizenId), id)
+    assert.equal(seen.messages.at(-1)?.role, 'support')
+    const full = await sup.getThreadForSupport(staff, id)
+    assert.ok(full.messages.some((m) => (m as { role: string }).role === 'system'), 'support sees system hand-over messages too')
+
+    await sup.convertToHuman(staff, id, { note: 'needs a field visit' })
+    const t = (await q<{ flow: string; stage: string; sub_status: string; needs_triage: boolean }>(`SELECT flow, stage, sub_status, needs_triage FROM tickets WHERE id = $1`, [id]))[0]
+    assert.deepEqual(t, { flow: 'human', stage: 'to_do', sub_status: 'new_awaiting_triage', needs_triage: true })
+    assert.equal((await q(`SELECT 1 FROM jobs WHERE job_type = 'post_case_create' AND payload->>'ticket_id' = $1`, [id])).length, 1)
+    assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND status = 'resolved'`, [id])).length, 1)
+    await assert.rejects(() => thread.getThread(citizenRow(citizenId), id), (e: { code?: string }) => e.code === 'NOT_AI_FLOW')
+    await assert.rejects(() => sup.supportReply(staff, id, { text: 'hello' }), (e: { code?: string }) => e.code === 'NOT_AI_FLOW')
+    await q(`DELETE FROM jobs WHERE job_type = 'post_case_create' AND payload->>'ticket_id' = $1`, [id])
+  })
+})

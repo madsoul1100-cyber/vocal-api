@@ -47,6 +47,7 @@ import {
   recordManualVerification,
   startVerificationCall,
 } from '@/modules/bharosa/cases/verification.js'
+import { convertToHuman, getThreadForSupport, supportReply } from '@/modules/bharosa/aiflow/support.js'
 import { createEscalation, listEscalations, updateEscalationStatus } from '@/modules/bharosa/cases/escalations.js'
 import { suggestAuthorities } from '@/modules/bharosa/directory/routing.js'
 import {
@@ -530,6 +531,17 @@ router.post('/cases/:id/escalations', route(async (req, res) => {
     orgId: user.organization_id, ticketId: id, taskId: uuid(req.body?.task_id), target: 'gro', trigger: 'manual', reason, createdBy: user.id,
   })
   res.status(201).json({ id: escId })
+}))
+
+// AI-flow cases handed to customer support: read the conversation, reply, or move the case to the human flow.
+router.get('/ai-cases/:id/thread', requireRoles(GRO_ROLES), route(async (req, res) => {
+  res.json(await getThreadForSupport(staffUser(req), caseId(req)))
+}))
+router.post('/ai-cases/:id/messages', requireRoles(GRO_ROLES), route(async (req, res) => {
+  res.status(201).json(await supportReply(staffUser(req), caseId(req), req.body ?? {}))
+}))
+router.post('/ai-cases/:id/convert-to-human', requireRoles(GRO_ROLES), route(async (req, res) => {
+  res.json(await convertToHuman(staffUser(req), caseId(req), req.body ?? {}))
 }))
 
 router.post('/escalations/:escId/status', requireRoles(GRO_ROLES), route(async (req, res) => {
