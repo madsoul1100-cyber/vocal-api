@@ -47,6 +47,7 @@ import {
   publicStatusByNumber,
   reopenCase,
   requestAuthorityEmail,
+  requestSocialPost,
   respondToCase,
   submitFeedback,
   trackByToken,
@@ -56,6 +57,7 @@ import {
   approveCommunication,
   citizenView,
   editCommunication,
+  markSelfSent,
   rejectCommunication,
 } from '@/modules/bharosa/comms/communications.js'
 import { listPublicFeed } from '@/modules/bharosa/feed/feed.js'
@@ -329,6 +331,10 @@ citizen.put('/cases/:id/consents', route(async (req, res) => {
   res.json(await updateCaseConsents(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}, clientIp(req)))
 }))
 
+citizen.post('/cases/:id/social-post', rateLimit({ windowMs: 60_000, max: 5, key: (r) => `post:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  res.status(201).json(await requestSocialPost(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
+}))
+
 // Citizen-approved authority emails
 citizen.patch('/communications/:id', route(async (req, res) => {
   const c = citizenFromReq(req)
@@ -351,6 +357,13 @@ citizen.post('/communications/:id/approve', route(async (req, res) => {
   await getMyCommunication(c, id)
   const language = req.body?.language === 'en' || req.body?.language === 'te' ? req.body.language : null
   res.json(citizenView(await approveCommunication({ orgId: c.organization_id, id, approverCitizenId: c.id, language })))
+}))
+citizen.post('/communications/:id/mark-sent', route(async (req, res) => {
+  const c = citizenFromReq(req)
+  const id = uuidParam(req, 'id')
+  await getMyCommunication(c, id)
+  await markSelfSent({ orgId: c.organization_id, id, citizenId: c.id })
+  res.json({ ok: true })
 }))
 citizen.post('/communications/:id/reject', route(async (req, res) => {
   const c = citizenFromReq(req)

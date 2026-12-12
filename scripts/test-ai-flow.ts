@@ -1090,3 +1090,71 @@ describe('outgoing draft moderation', () => {
     await q(`DELETE FROM jobs WHERE job_type IN ('ai_case_review','post_case_create')`)
   })
 })
+
+describe('delivery mode: platform or self', () => {
+  const insert = async (ticketId: string, o: { channel?: string; mode: string; body?: string; purpose?: string }) => (await q<{ id: string }>(
+    `INSERT INTO communications (organization_id, ticket_id, channel, direction, purpose, status, approval_by, language, subject, body, recipients_json, delivery_mode)
+     VALUES ($1,$2,$3,'outbound',$4,'pending_approval','citizen','en','Street light MYL-1',$5,$6::jsonb,$7) RETURNING id`,
+    [orgId, ticketId, o.channel ?? 'email', o.purpose ?? 'authority_complaint', o.body ?? 'Dear Sir, the street light near pole 42 is not working. Please repair it.',
+      o.channel === 'social_post' ? '[]' : '[{"name":"Office","email":"office@example.gov","kind":"to"},{"name":"Boss","email":"boss@example.gov","kind":"cc"}]', o.mode]))[0].id
+  const cleanup = async () => {
+    await q(`DELETE FROM jobs WHERE job_type IN ('send_communication','ai_case_review','post_case_create')`)
+  }
+
+  it('self email: approving does not queue a send; the citizen gets a mailto and marks it sent', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    const c = await insert(id, { mode: 'self' })
+    const approved = await comms.approveCommunication({ orgId, id: c, approverCitizenId: citizenId })
+    assert.equal(approved.status, 'approved', 'not queued')
+    assert.equal((await q(`SELECT 1 FROM jobs WHERE job_type = 'send_communication'`)).length, 0)
+
+    const view = comms.citizenView(await comms.getCommunication(orgId, c)) as { handoff: { kind: string; to: string[]; cc: string[]; mailto_url: string | null } }
+    assert.equal(view.handoff.kind, 'email')
+    assert.deepEqual(view.handoff.to, ['office@example.gov'])
+    assert.match(view.handoff.mailto_url!, /^mailto:office%40example\.gov\?subject=Street%20light.*cc=boss%40example\.gov.*body=Dear%20Sir/)
+
+    await comms.markSelfSent({ orgId, id: c, citizenId })
+    const row = (await q<{ status: string; provider: string; next_follow_up_at: string | null }>(`SELECT status, provider, next_follow_up_at FROM communications WHERE id = $1`, [c]))[0]
+    assert.equal(row.status, 'sent'); assert.equal(row.provider, 'self'); assert.equal(row.next_follow_up_at, null, 'no platform follow-ups for self-sent mail')
+    await assert.rejects(() => comms.markSelfSent({ orgId, id: c, citizenId }), (e: { code?: string }) => e.code === 'NOT_APPROVED')
+    await cleanup()
+  })
+
+  it('platform mail still queues, and cannot be marked sent by the citizen', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    const c = await insert(id, { mode: 'platform' })
+    assert.equal((await comms.approveCommunication({ orgId, id: c, approverCitizenId: citizenId })).status, 'queued')
+    assert.equal(comms.citizenView(await comms.getCommunication(orgId, c)).handoff, null)
+    await assert.rejects(() => comms.markSelfSent({ orgId, id: c, citizenId }), (e: { code?: string }) => e.code === 'NOT_SELF_DELIVERY')
+    await cleanup()
+  })
+
+  it('a social post is always self-delivery and gets an X share link', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    const c = await insert(id, { channel: 'social_post', mode: 'self', purpose: 'public_post', body: 'Street light out at Ward 5 #Hyderabad #Bharosa' })
+    await comms.approveCommunication({ orgId, id: c, approverCitizenId: citizenId })
+    const h = comms.citizenView(await comms.getCommunication(orgId, c)).handoff as { kind: string; share_url: string }
+    assert.equal(h.kind, 'social_post')
+    assert.equal(h.share_url, `https://x.com/intent/post?text=${encodeURIComponent('Street light out at Ward 5 #Hyderabad #Bharosa')}`)
+    assert.equal((await q(`SELECT 1 FROM jobs WHERE job_type = 'send_communication'`)).length, 0)
+    await cleanup()
+  })
+
+  it('an over-long email keeps the text but drops the mailto link', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    const c = await insert(id, { mode: 'self', body: 'Please repair the road. '.repeat(120) })
+    await comms.approveCommunication({ orgId, id: c, approverCitizenId: citizenId })
+    const h = comms.citizenView(await comms.getCommunication(orgId, c)).handoff as { body: string; mailto_url: string | null }
+    assert.equal(h.mailto_url, null)
+    assert.ok(h.body.length > 2000)
+    await cleanup()
+  })
+})

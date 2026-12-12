@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Vocal - Full database schema (auto-generated)
--- Generated: 2026-12-12T13:42:17.696Z
--- Source: db/migrations/*.sql (29 files)
+-- Generated: 2026-12-12T13:43:14.973Z
+-- Source: db/migrations/*.sql (30 files)
 --
 -- Run this ENTIRE file in one go (pgAdmin Query Tool → Execute/▶).
 -- Do NOT run migration files one by one.
@@ -2330,3 +2330,10 @@ ALTER TABLE communication_events ADD CONSTRAINT communication_events_event_type_
   'created','edited','submitted','approved','rejected','queued','sent','delivered','bounced','complaint','failed','reply_received',
   'moderation_blocked'
 ));
+
+
+-- >>> 030_communication_delivery_mode.sql
+
+-- Who sends an approved message: the platform (SES, as before) or the citizen themselves (copy / mailto / share link).
+ALTER TABLE communications ADD COLUMN IF NOT EXISTS delivery_mode text NOT NULL DEFAULT 'platform'
+  CHECK (delivery_mode IN ('platform','self'));

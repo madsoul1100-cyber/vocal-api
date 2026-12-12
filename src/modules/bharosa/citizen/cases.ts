@@ -259,8 +259,25 @@ export async function requestAuthorityEmail(citizen: CitizenRow, ticketId: strin
     recipients,
     language,
     approvalBy: 'citizen',
+    deliveryMode: body.delivery_mode === 'self' ? 'self' : 'platform',
     createdByCitizenId: citizen.id,
     instructions: str(body.note, 500),
+  })
+  return citizenView(draft)
+}
+
+/** Citizen asks for a short public post about the case. We only write the text; they post it themselves. */
+export async function requestSocialPost(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) {
+  const t = await loadOwnTicket(citizen, ticketId)
+  if (t.stage === 'closed') throw new HttpError(409, 'Case is closed', 'CASE_CLOSED')
+  const comms = await listCommunicationsForTicket(t.organization_id, t.id)
+  if (comms.some((c) => c.channel === 'social_post' && c.status === 'pending_approval')) {
+    throw new HttpError(409, 'You already have a post waiting for approval', 'ALREADY_DRAFTED')
+  }
+  const language: Language = body.language === 'en' ? 'en' : body.language === 'te' ? 'te' : t.language === 'en' ? 'en' : 'te'
+  const draft = await createDraftCommunication({
+    orgId: t.organization_id, ticketId: t.id, format: 'social_post', recipients: [], language,
+    approvalBy: 'citizen', createdByCitizenId: citizen.id, instructions: str(body.note, 300),
   })
   return citizenView(draft)
 }

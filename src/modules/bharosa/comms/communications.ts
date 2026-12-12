@@ -37,6 +37,8 @@ export interface CommunicationRow {
   purpose: CommPurpose
   status: string
   approval_by: 'citizen' | 'staff' | 'none'
+  /** platform = we send it (SES); self = the citizen sends it with a copy / mailto / share link. */
+  delivery_mode: 'platform' | 'self'
   language: string
   subject: string | null
   body: string | null
@@ -162,6 +164,7 @@ export async function createDraftCommunication(args: {
   recipients: Recipient[]
   language: 'en' | 'te'
   approvalBy: 'citizen' | 'staff'
+  deliveryMode?: 'platform' | 'self'
   createdByUserId?: string | null
   createdByCitizenId?: string | null
   taskId?: string | null
@@ -194,8 +197,8 @@ export async function createDraftCommunication(args: {
   const res = await dbQuery<CommunicationRow>(
     `INSERT INTO communications (organization_id, ticket_id, task_id, channel, direction, purpose, status, approval_by,
         language, subject, body, translations_json, recipients_json, thread_key, follow_up_of_id, follow_up_count,
-        escalation_level, ai_run_id, created_by_user_id, created_by_citizen_id, summary_json)
-     VALUES ($1,$2,$3,$4,'outbound',$5,'pending_approval',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+        escalation_level, ai_run_id, created_by_user_id, created_by_citizen_id, summary_json, delivery_mode)
+     VALUES ($1,$2,$3,$4,'outbound',$5,'pending_approval',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
      RETURNING *`,
     [
       args.orgId, args.ticketId, args.taskId ?? null, channel, FORMAT_TO_PURPOSE[args.format], args.approvalBy,
@@ -204,6 +207,8 @@ export async function createDraftCommunication(args: {
       args.escalationLevel ?? args.followUpOf?.escalation_level ?? 1, runId,
       args.createdByUserId ?? null, args.createdByCitizenId ?? null,
       JSON.stringify({ format: args.format, ai_fallback: fallback, warnings: content.warnings }),
+      // A social post is never sent by us: the citizen posts it from their own account.
+      channel === 'social_post' ? 'self' : (args.deliveryMode ?? 'platform'),
     ],
   )
   const comm = res.rows[0]
@@ -347,7 +352,7 @@ export async function approveCommunication(args: {
       data: { channel: comm.channel, purpose: comm.purpose, language },
     })
   }
-  if (approved.channel === 'email' || approved.channel === 'whatsapp' || approved.channel === 'sms') {
+  if (approved.delivery_mode === 'platform' && (approved.channel === 'email' || approved.channel === 'whatsapp' || approved.channel === 'sms')) {
     await dbQuery(`UPDATE communications SET status = 'queued' WHERE id = $1`, [comm.id])
     await addCommEvent(comm.id, 'queued')
     await enqueueJob({ type: 'send_communication', orgId: args.orgId, payload: { communication_id: comm.id }, idempotencyKey: `send:${comm.id}` })
@@ -373,6 +378,16 @@ export async function markSentManually(args: { orgId: string; id: string; userId
   await dbQuery(`UPDATE communications SET status = 'sent', sent_at = now(), provider = 'manual', updated_at = now() WHERE id = $1`, [comm.id])
   await addCommEvent(comm.id, 'sent', { userId: args.userId, provider: 'manual', data: { note: args.note ?? null } })
   if (comm.ticket_id) await afterSent(args.orgId, { ...comm, status: 'sent' })
+}
+
+/** The citizen says they sent a self-delivery message (email, post) themselves. */
+export async function markSelfSent(args: { orgId: string; id: string; citizenId: string }) {
+  const comm = await getCommunication(args.orgId, args.id)
+  if (comm.delivery_mode !== 'self') throw new HttpError(409, 'This message is sent by us, not by you', 'NOT_SELF_DELIVERY')
+  if (comm.status !== 'approved') throw new HttpError(409, 'Approve the message first', 'NOT_APPROVED')
+  await dbQuery(`UPDATE communications SET status = 'sent', sent_at = now(), provider = 'self', updated_at = now() WHERE id = $1`, [comm.id])
+  await addCommEvent(comm.id, 'sent', { citizenId: args.citizenId, provider: 'self' })
+  if (comm.ticket_id) await afterSent(args.orgId, { ...comm, status: 'sent', sent_at: new Date().toISOString() })
 }
 
 function footerFor(lang: string, settingsFooter: { en: string; te: string }, ticketNumber: string | null): string {
@@ -456,7 +471,8 @@ async function afterSent(orgId: string, comm: CommunicationRow) {
   const settings = await getBharosaSettings(orgId)
   const isAuthorityThread = ['authority_complaint', 'follow_up', 'escalation'].includes(comm.purpose)
 
-  if (isAuthorityThread && comm.channel === 'email') {
+  // Self-sent mail has no reply thread on our side, so we do not schedule follow-ups for it.
+  if (isAuthorityThread && comm.channel === 'email' && comm.delivery_mode !== 'self') {
     const intervals = settings.followUp.intervalsHours
     const nextIdx = comm.follow_up_count
     // After the last follow-up, one more check runs so the sweep can escalate.
@@ -718,8 +734,26 @@ export function citizenView(c: CommunicationRow) {
         ? c.recipients_json.map((r) => ({ name: r.name, office: r.office, designation: r.designation, email: r.email, kind: r.kind }))
         : [],
     reply_summary: c.direction === 'inbound' ? (c.summary_json as { citizen_summary?: unknown } | null)?.citizen_summary ?? null : null,
+    delivery_mode: c.delivery_mode,
+    handoff: selfHandoff(c),
     sent_at: c.sent_at,
     delivered_at: c.delivered_at,
     created_at: c.created_at,
   }
+}
+
+/** What the citizen needs to send a self-delivery message: recipients, text, and a mailto / share link. */
+function selfHandoff(c: CommunicationRow) {
+  if (c.delivery_mode !== 'self' || c.direction !== 'outbound' || !['approved', 'sent'].includes(c.status)) return null
+  const body = c.body ?? ''
+  if (c.channel === 'social_post') {
+    return { kind: 'social_post', text: body, share_url: `https://x.com/intent/post?text=${encodeURIComponent(body)}` }
+  }
+  const to = c.recipients_json.filter((r) => r.kind === 'to' && r.email).map((r) => r.email!)
+  const cc = c.recipients_json.filter((r) => r.kind === 'cc' && r.email).map((r) => r.email!)
+  const subject = c.subject ?? ''
+  const q = [`subject=${encodeURIComponent(subject)}`, cc.length ? `cc=${encodeURIComponent(cc.join(','))}` : '', `body=${encodeURIComponent(body)}`].filter(Boolean).join('&')
+  const mailto = `mailto:${to.map(encodeURIComponent).join(',')}?${q}`
+  // Mail apps cut very long links: past ~1800 characters the app should offer "copy" instead.
+  return { kind: 'email', to, cc, subject, body, mailto_url: mailto.length <= 1800 ? mailto : null }
 }
