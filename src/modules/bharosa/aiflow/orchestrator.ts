@@ -101,6 +101,12 @@ async function setStage(ticketId: string, stage: string, sub: string, reason: st
   if (!r.success) throw new Error(`Could not set ticket stage ${stage}/${sub}: ${r.error}`)
 }
 
+/** Close a case the AI will not act on. The citizen can still reopen it within the reopen window. */
+async function closeCase(ticketId: string, subStatus: string, outcome: string, reason: string) {
+  await setStage(ticketId, 'closed', subStatus, reason)
+  await dbQuery(`UPDATE tickets SET outcome = $2, closed_at = now(), updated_at = now() WHERE id = $1`, [ticketId, outcome])
+}
+
 /** Hand the case to customer support: escalation + a citizen message + (optionally) a status change. */
 async function handToSupport(a: {
   orgId: string; ticketId: string; lang: Lang; trigger: EscalationTrigger; reason: string; message: string
@@ -216,9 +222,12 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
       await setStage(ticketId, 'in_progress', 'citizen_contacted', 'AI reviewer accepted the complaint')
       break
     case 'out_of_scope':
+      await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })
+      await closeCase(ticketId, 'closed_with_advice_only', 'closed_with_advice', 'AI reviewer: not a civic issue')
+      break
     case 'duplicate':
       await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })
-      await setStage(ticketId, 'in_progress', 'citizen_contacted', `AI reviewer: ${r.decision}`)
+      await closeCase(ticketId, 'duplicate_merged_manually', 'duplicate_merged', 'AI reviewer: duplicate of an open complaint')
       break
     case 'likely_fake':
       await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body, language: lang, aiRunId: review.runId })

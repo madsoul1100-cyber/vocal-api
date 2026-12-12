@@ -19,6 +19,7 @@ export type AgentName =
   | 'planner'
   | 'advisor'
   | 'tracker'
+  | 'outreach'
 
 /** Bots of the AI-only flow: their runs also record tokens + cost. */
 const FLOW_AGENTS: ReadonlySet<AgentName> = new Set(['safety', 'reviewer', 'planner', 'advisor', 'tracker'])

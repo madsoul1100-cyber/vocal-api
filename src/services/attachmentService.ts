@@ -242,6 +242,21 @@ export async function verifyTicketAttachmentObject(storagePath: string): Promise
   }
 }
 
+/** What S3 actually stored (type and size are set by the upload, not by what the client says now). */
+export async function headTicketAttachmentObject(
+  storagePath: string,
+): Promise<{ contentType: string | null; sizeBytes: number | null } | null> {
+  if (storagePath.startsWith('telegram:') || storagePath.startsWith('twilio:')) return null
+  if (!isS3Configured()) return null
+  const { key } = parseTicketAttachmentStorageRef(storagePath)
+  try {
+    const res = await s3Client().send(new HeadObjectCommand({ Bucket: process.env.AWS_S3_BUCKET!, Key: key }))
+    return { contentType: res.ContentType ?? null, sizeBytes: res.ContentLength ?? null }
+  } catch {
+    return null
+  }
+}
+
 export interface StoredAttachment {
   storage_path: string
   mime_type: string | null

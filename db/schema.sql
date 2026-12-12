@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Vocal - Full database schema (auto-generated)
--- Generated: 2026-12-12T10:21:40.685Z
--- Source: db/migrations/*.sql (25 files)
+-- Generated: 2026-12-12T10:56:14.717Z
+-- Source: db/migrations/*.sql (26 files)
 --
 -- Run this ENTIRE file in one go (pgAdmin Query Tool → Execute/▶).
 -- Do NOT run migration files one by one.
@@ -2287,4 +2287,15 @@ ALTER TABLE escalations DROP CONSTRAINT IF EXISTS escalations_trigger_type_check
 ALTER TABLE escalations ADD CONSTRAINT escalations_trigger_type_check CHECK (trigger_type IN (
   'sla_breach','no_reply','bounce','ai_uncertain','citizen_reopen','manual','task_overdue',
   'ai_needs_human','ai_failure','ai_budget_cap','ai_likely_fake','ai_rounds_exhausted'
+));
+
+
+-- >>> 026_ai_runs_outreach.sql
+
+-- Allow the Outreach bot in ai_runs (it already exists in case_ai_messages / ai_policies from 025).
+ALTER TABLE ai_runs DROP CONSTRAINT IF EXISTS ai_runs_agent_check;
+ALTER TABLE ai_runs ADD CONSTRAINT ai_runs_agent_check CHECK (agent IN (
+  'structuring','verification_call','resolution','content','follow_up',
+  'escalation','translation','response_summary','routing','guide',
+  'safety','reviewer','planner','advisor','tracker','outreach'
 ));

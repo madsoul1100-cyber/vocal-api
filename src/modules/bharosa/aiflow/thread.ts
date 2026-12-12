@@ -2,13 +2,28 @@ import { dbQuery } from '@/lib/db.js'
 import {
   createTicketAttachmentUploadUrl,
   isValidTicketAttachmentStoragePath,
-  verifyTicketAttachmentObject,
+  headTicketAttachmentObject,
 } from '@/services/attachmentService.js'
 import { HttpError, num, str, uuid } from '../common.js'
 import { enqueueJob } from '../jobs/queue.js'
 import { getBharosaSettings } from '../settings.js'
 import type { CitizenRow } from '../citizen/auth.js'
 import { postFlowMessage } from './orchestrator.js'
+
+const GENERIC_TYPES = new Set(['application/octet-stream', 'binary/octet-stream'])
+const baseType = (m: string | null | undefined) => (m ?? '').split(';')[0].trim().toLowerCase()
+
+/**
+ * The file type is whatever S3 stored. A client claiming a different, specific type is rejected; a generic
+ * stored type (no Content-Type on upload) falls back to the client's claim.
+ */
+export function resolveStoredMime(clientMime: string | null, storedMime: string | null): string | null {
+  const stored = baseType(storedMime)
+  const client = baseType(clientMime)
+  if (!stored || GENERIC_TYPES.has(stored)) return client || null
+  if (client && client !== stored) return null
+  return stored
+}
 
 interface OwnTicket {
   id: string
@@ -93,8 +108,10 @@ export async function completeThreadEvidence(citizen: CitizenRow, ticketId: stri
   if (dup.rowCount) throw new HttpError(409, 'This file is already attached', 'DUPLICATE_FILE')
   if (Number(files.rows[0].n) >= 20) throw new HttpError(400, 'Maximum 20 files per complaint')
   if (Number(msgs.rows[0].n) >= flow.maxMessagesPerTicketPerDay) throw new HttpError(429, 'Too many messages on this case today. Please try again tomorrow.', 'MESSAGE_LIMIT')
-  if (!(await verifyTicketAttachmentObject(storagePath))) throw new HttpError(400, 'Upload not found in storage')
-  const mime = str(body.mime_type, 100)
+  const head = await headTicketAttachmentObject(storagePath)
+  if (!head) throw new HttpError(400, 'Upload not found in storage')
+  const mime = resolveStoredMime(str(body.mime_type, 100), head.contentType)
+  if (!mime) throw new HttpError(400, 'File type does not match the uploaded file', 'MIME_MISMATCH')
   const name = str(body.file_name, 200) ?? 'evidence'
   const res = await dbQuery<{ id: string }>(
     `INSERT INTO ticket_attachments (ticket_id, file_name, storage_path, mime_type, file_size_bytes, attachment_type, visibility, sha256, provenance)
@@ -102,7 +119,7 @@ export async function completeThreadEvidence(citizen: CitizenRow, ticketId: stri
        CASE WHEN $4 LIKE 'image/%' THEN 'image' WHEN $4 LIKE 'video/%' THEN 'video' WHEN $4 LIKE 'audio/%' THEN 'audio'
             WHEN $4 = 'application/pdf' THEN 'document' ELSE 'other' END,
        'citizen', $6, 'citizen_web_upload') RETURNING id`,
-    [t.id, name, storagePath, mime ?? '', num(body.file_size_bytes), str(body.sha256, 64)],
+    [t.id, name, storagePath, mime, head.sizeBytes ?? num(body.file_size_bytes), str(body.sha256, 64)],
   )
   const id = await postFlowMessage({
     orgId: t.organization_id, ticketId: t.id, role: 'citizen', body: name, language: t.language,

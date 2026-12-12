@@ -47,6 +47,7 @@ let citizenId = ''
 let otherCitizenId = ''
 let savedSettings: { exists: boolean; json: unknown } = { exists: false, json: null }
 const ticketIds: string[] = []
+const submissionIds: string[] = []
 
 async function newTicket(flow: 'ai' | 'human' = 'ai', text = 'Streetlight on Main Road near the temple has been off for a week'): Promise<string> {
   const { createTicket } = await import('../src/services/ticketService.js')
@@ -89,7 +90,10 @@ before(async () => {
 
 after(async () => {
   try {
+    await db.dbQuery(`UPDATE citizens SET phone_verified_at = COALESCE(phone_verified_at, now()) WHERE id = $1`, [otherCitizenId]).catch(() => undefined)
+    if (submissionIds.length) await db.dbQuery(`DELETE FROM submissions WHERE id = ANY($1::uuid[])`, [submissionIds])
     if (ticketIds.length) {
+      await db.dbQuery(`DELETE FROM jobs WHERE payload->>'ticket_id' = ANY($1::text[])`, [ticketIds])
       await db.dbQuery(`DELETE FROM ai_runs WHERE ticket_id = ANY($1::uuid[])`, [ticketIds])
       // case_events is append-only by trigger; lift it for this teardown only (local DB, guarded above).
       const c = await db.getPool().connect()
@@ -339,5 +343,142 @@ describe('client IP (spoofed X-Forwarded-For)', () => {
     process.env.TRUST_PROXY_HOPS = '0'
     assert.equal(clientIp(req('1.1.1.1, 203.0.113.9')), '10.0.0.5')
     delete process.env.TRUST_PROXY_HOPS
+  })
+})
+
+describe('closing, evidence rules and file types', () => {
+  it('closes out-of-scope and duplicate cases (citizen can reopen)', async () => {
+    for (const [decision, sub, outcome] of [['out_of_scope', 'closed_with_advice_only', 'closed_with_advice'], ['duplicate', 'duplicate_merged_manually', 'duplicate_merged']] as const) {
+      reset()
+      script.reviewer = [{ ...ACCEPT, decision }]
+      const id = await newTicket()
+      await orch.runCaseReview(orgId, id)
+      const t = (await q<{ stage: string; sub_status: string; outcome: string; closed_at: string | null }>(`SELECT stage, sub_status, outcome, closed_at FROM tickets WHERE id = $1`, [id]))[0]
+      assert.equal(t.stage, 'closed')
+      assert.equal(t.sub_status, sub)
+      assert.equal(t.outcome, outcome)
+      assert.ok(t.closed_at)
+      assert.deepEqual(await orch.runCaseReview(orgId, id), { skipped: 'closed' })
+    }
+  })
+
+  it('file type: S3 type wins, a specific mismatch is rejected, a generic stored type falls back to the claim', () => {
+    assert.equal(thread.resolveStoredMime('image/jpeg', 'image/jpeg'), 'image/jpeg')
+    assert.equal(thread.resolveStoredMime('application/pdf', 'image/jpeg'), null)
+    assert.equal(thread.resolveStoredMime('image/png', 'application/octet-stream'), 'image/png')
+    assert.equal(thread.resolveStoredMime(null, 'image/jpeg; charset=x'), 'image/jpeg')
+    assert.equal(thread.resolveStoredMime(null, null), null)
+  })
+
+  it('evidence: wrong ticket path, closed case, repeated file, file cap and daily cap are all refused before S3', async () => {
+    reset()
+    const id = await newTicket()
+    const other = await newTicket()
+    const path = (ticket: string) => `s3:org/${orgId}/ticket/${ticket}/${'1b4e28ba-2fa1-41d2-883f-0016d3cca427'}.jpg`
+    const post = (ticket: string, p: string) => thread.completeThreadEvidence(citizenRow(citizenId), ticket, { storage_path: p, file_name: 'a.jpg', mime_type: 'image/jpeg' })
+    await assert.rejects(() => post(id, 'nonsense'), /Invalid storage_path/)
+    await assert.rejects(() => post(id, path(other)), /Invalid storage_path/, 'a path issued for another ticket')
+    // repeated file
+    await q(`INSERT INTO ticket_attachments (ticket_id, file_name, storage_path, mime_type, attachment_type, visibility) VALUES ($1,'a.jpg',$2,'image/jpeg','image','citizen')`, [id, path(id)])
+    await assert.rejects(() => post(id, path(id)), /already attached/)
+    // 20-file cap
+    for (let i = 0; i < 19; i++) await q(`INSERT INTO ticket_attachments (ticket_id, file_name, storage_path, mime_type, attachment_type, visibility) VALUES ($1,'f.jpg',$2,'image/jpeg','image','citizen')`, [id, `s3:org/${orgId}/ticket/${id}/${crypto.randomUUID()}.jpg`])
+    await assert.rejects(() => post(id, `s3:org/${orgId}/ticket/${id}/${crypto.randomUUID()}.jpg`), /Maximum 20 files/)
+    // daily message cap
+    await settings.updateBharosaSettings(orgId, { flow: { maxMessagesPerTicketPerDay: 1 } })
+    try {
+      await orch.postFlowMessage({ orgId, ticketId: other, role: 'citizen', body: 'one' })
+      await assert.rejects(() => post(other, path(other)), /Too many messages/)
+    } finally {
+      await settings.updateBharosaSettings(orgId, { flow: { maxMessagesPerTicketPerDay: 30 } })
+    }
+    // closed case
+    await q(`UPDATE tickets SET stage = 'closed' WHERE id = $1`, [other])
+    await assert.rejects(() => post(other, path(other)), /closed/i)
+  })
+})
+
+describe('confirm: which flow a new complaint gets', () => {
+  let submissions: typeof import('../src/modules/bharosa/citizen/submissions.js')
+  let auth: typeof import('../src/modules/bharosa/citizen/auth.js')
+  const consents = { consents: [{ type: 'terms', granted: true }, { type: 'privacy', granted: true }] }
+
+  async function newSubmission(cid: string, text = 'Drain is overflowing near the school gate for three days') {
+    const r = await q<{ id: string }>(
+      `INSERT INTO submissions (organization_id, citizen_id, channel, language, raw_text, status, structured_json, issue_location_text)
+       VALUES ($1,$2,'web','en',$3,'structured',$4,'School gate road') RETURNING id`,
+      [orgId, cid, text, JSON.stringify({ detected_language: 'en', is_civic_issue: true, title: { en: 'Drain overflow', te: 'డ్రైనేజీ' }, summary: { en: text, te: text }, category: null, severity: 'medium', safety_risk: false, issue_location: { text: 'School gate road' }, incident_dates: [], offices_or_officials_mentioned: [], missing_questions: [], confidence: 0.8 })],
+    )
+    submissionIds.push(r[0].id)
+    return r[0].id
+  }
+  const confirm = async (cid: string, subId: string) => {
+    const c = await auth.loadCitizen(cid)
+    const out = await submissions.confirmSubmission(c!, subId, consents, '127.0.0.1')
+    if (out.ticket_id && !ticketIds.includes(out.ticket_id)) ticketIds.push(out.ticket_id)
+    return out
+  }
+  const jobTypes = async (ticketId: string) => (await q<{ job_type: string }>(`SELECT job_type FROM jobs WHERE payload->>'ticket_id' = $1 AND job_type IN ('ai_case_review','post_case_create')`, [ticketId])).map((r) => r.job_type)
+  const flowOf = async (ticketId: string) => (await q<{ flow: string; verification_status: string; verified_at: string | null }>(`SELECT flow, verification_status, verified_at FROM tickets WHERE id = $1`, [ticketId]))[0]
+
+  before(async () => {
+    submissions = await import('../src/modules/bharosa/citizen/submissions.js')
+    auth = await import('../src/modules/bharosa/citizen/auth.js')
+    await q(`UPDATE citizens SET phone_verified_at = now() WHERE id = $1`, [otherCitizenId])
+  })
+
+  it('flag on + verified phone: AI flow, review job, no worker/verification job', async () => {
+    await settings.updateBharosaSettings(orgId, { flow: { aiOnly: true } })
+    try {
+      const out = await confirm(otherCitizenId, await newSubmission(otherCitizenId))
+      const t = await flowOf(out.ticket_id)
+      assert.equal(t.flow, 'ai')
+      assert.equal(t.verification_status, 'verified')
+      assert.ok(t.verified_at)
+      assert.deepEqual(await jobTypes(out.ticket_id), ['ai_case_review'])
+    } finally {
+      await settings.updateBharosaSettings(orgId, { flow: { aiOnly: false } })
+    }
+  })
+
+  it('flag off: old flow exactly as before', async () => {
+    const out = await confirm(otherCitizenId, await newSubmission(otherCitizenId))
+    const t = await flowOf(out.ticket_id)
+    assert.equal(t.flow, 'human')
+    assert.equal(t.verification_status, 'in_verification')
+    assert.deepEqual(await jobTypes(out.ticket_id), ['post_case_create'])
+  })
+
+  it('flag on but phone not verified (email only): old flow', async () => {
+    await settings.updateBharosaSettings(orgId, { flow: { aiOnly: true } })
+    await q(`UPDATE citizens SET phone_verified_at = NULL WHERE id = $1`, [otherCitizenId])
+    try {
+      const out = await confirm(otherCitizenId, await newSubmission(otherCitizenId))
+      assert.equal((await flowOf(out.ticket_id)).flow, 'human')
+      assert.deepEqual(await jobTypes(out.ticket_id), ['post_case_create'])
+    } finally {
+      await q(`UPDATE citizens SET phone_verified_at = now() WHERE id = $1`, [otherCitizenId])
+      await settings.updateBharosaSettings(orgId, { flow: { aiOnly: false } })
+    }
+  })
+
+  it('daily new-complaint cap: refused with 429 and no ticket is created', async () => {
+    await settings.updateBharosaSettings(orgId, { flow: { aiOnly: true, maxNewCasesPerCitizenPerDay: 1 } })
+    try {
+      const before = Number((await q<{ n: string }>(`SELECT COUNT(*)::text AS n FROM tickets WHERE citizen_id = $1`, [otherCitizenId]))[0].n)
+      await assert.rejects(async () => confirm(otherCitizenId, await newSubmission(otherCitizenId)), /daily limit/i)
+      assert.equal(Number((await q<{ n: string }>(`SELECT COUNT(*)::text AS n FROM tickets WHERE citizen_id = $1`, [otherCitizenId]))[0].n), before)
+    } finally {
+      await settings.updateBharosaSettings(orgId, { flow: { aiOnly: false, maxNewCasesPerCitizenPerDay: 5 } })
+    }
+  })
+
+  it('double tap on confirm creates one ticket', async () => {
+    const subId = await newSubmission(otherCitizenId)
+    const [a, b] = await Promise.all([confirm(otherCitizenId, subId), confirm(otherCitizenId, subId)])
+    assert.equal(a.ticket_id, b.ticket_id)
+    assert.equal([a, b].filter((x) => x.already_confirmed).length, 1)
+    assert.equal(Number((await q<{ n: string }>(`SELECT COUNT(*)::text AS n FROM tickets WHERE id = $1`, [a.ticket_id]))[0].n), 1)
+    assert.equal((await q(`SELECT 1 FROM submissions WHERE ticket_id = $1`, [a.ticket_id])).length, 1)
   })
 })
