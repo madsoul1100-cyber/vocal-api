@@ -65,6 +65,8 @@ export interface BharosaSettings {
     /** Emailed (falls back to supportAlertEmails) when a handed-over case is still open after reAlertAfterMinutes. */
     escalationAlertEmails: string[]
     reAlertAfterMinutes: number
+    /** Extra words that block an outgoing AI draft (add Telugu terms here). Case-insensitive, 2+ characters. */
+    moderationBlockTerms: string[]
   }
 }
 
@@ -115,6 +117,7 @@ export const DEFAULT_SETTINGS: BharosaSettings = {
     supportAlertEmails: [],
     escalationAlertEmails: [],
     reAlertAfterMinutes: 60,
+    moderationBlockTerms: [],
   },
 }
 

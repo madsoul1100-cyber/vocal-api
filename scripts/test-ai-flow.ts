@@ -1047,3 +1047,46 @@ describe('dashboard: flow filter and comparison', () => {
     assert.equal(bad.ok, false)
   })
 })
+
+describe('outgoing draft moderation', () => {
+  const makeDraft = async (ticketId: string, body: string) => (await q<{ id: string }>(
+    `INSERT INTO communications (organization_id, ticket_id, channel, direction, purpose, status, approval_by, language, subject, body, recipients_json)
+     VALUES ($1,$2,'email','outbound','authority_complaint','pending_approval','citizen','en','Street light',$3,'[{"name":"Office","email":"office@example.gov","kind":"to"}]'::jsonb) RETURNING id`,
+    [orgId, ticketId, body]))[0].id
+
+  it('a blocked draft cannot be approved or sent; a clean one can', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    const bad = await makeDraft(id, 'Fix it or I will burn this office down')
+    await assert.rejects(
+      () => comms.approveCommunication({ orgId, id: bad, approverCitizenId: citizenId }),
+      (e: { code?: string; status?: number }) => e.code === 'DRAFT_BLOCKED' && e.status === 422,
+    )
+    assert.equal((await q<{ status: string }>(`SELECT status FROM communications WHERE id = $1`, [bad]))[0].status, 'pending_approval')
+    assert.equal((await q(`SELECT 1 FROM communication_events WHERE communication_id = $1 AND event_type = 'moderation_blocked'`, [bad])).length, 1)
+
+    // approved before a rule existed, then queued: the send step is the last gate
+    await q(`UPDATE communications SET status = 'queued' WHERE id = $1`, [bad])
+    assert.equal((await comms.deliverCommunication(orgId, bad)).status, 'failed')
+
+    const good = await makeDraft(id, 'Dear Sir, the street light near pole 42 is not working. Please repair it.')
+    const approved = await comms.approveCommunication({ orgId, id: good, approverCitizenId: citizenId })
+    assert.equal(approved.status, 'queued')
+    await q(`DELETE FROM jobs WHERE job_type = 'send_communication'`)
+    await q(`DELETE FROM jobs WHERE job_type IN ('ai_case_review','post_case_create')`)
+  })
+
+  it('shows blocked drafts to the citizen as not approvable', async () => {
+    reset()
+    const comms = await import('../src/modules/bharosa/comms/communications.js')
+    const id = await newTicket()
+    const bad = await makeDraft(id, 'You bastards')
+    await q(`UPDATE communications SET summary_json = '{"moderation":{"blocked":true,"reasons":["abuse"],"warnings":[]}}'::jsonb WHERE id = $1`, [bad])
+    const row = await comms.getCommunication(orgId, bad)
+    const view = comms.citizenView(row)
+    assert.equal(view.blocked, true)
+    assert.equal(view.needs_your_approval, false)
+    await q(`DELETE FROM jobs WHERE job_type IN ('ai_case_review','post_case_create')`)
+  })
+})

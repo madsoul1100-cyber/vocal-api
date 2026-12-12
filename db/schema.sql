@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Vocal - Full database schema (auto-generated)
--- Generated: 2026-12-12T11:30:55.143Z
--- Source: db/migrations/*.sql (28 files)
+-- Generated: 2026-12-12T13:42:17.696Z
+-- Source: db/migrations/*.sql (29 files)
 --
 -- Run this ENTIRE file in one go (pgAdmin Query Tool → Execute/▶).
 -- Do NOT run migration files one by one.
@@ -2320,3 +2320,13 @@ CREATE INDEX IF NOT EXISTS escalations_ai_open_idx ON escalations(organization_i
 
 -- AI-only flow: the Advisor's steps for a subtask live next to the task the Planner created.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS solution_json jsonb;
+
+
+-- >>> 029_communication_moderation_event.sql
+
+-- Outgoing AI drafts are checked by content rules; a blocked draft is logged as its own event.
+ALTER TABLE communication_events DROP CONSTRAINT IF EXISTS communication_events_event_type_check;
+ALTER TABLE communication_events ADD CONSTRAINT communication_events_event_type_check CHECK (event_type IN (
+  'created','edited','submitted','approved','rejected','queued','sent','delivered','bounced','complaint','failed','reply_received',
+  'moderation_blocked'
+));

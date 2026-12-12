@@ -1,0 +1,57 @@
+/**
+ * Moderation of outgoing AI drafts (emails, messages, posts) before a person approves or we send them.
+ * Plain rules, no model call: cheap, predictable, and an injected prompt cannot talk its way past them.
+ * "Blocked" drafts cannot be approved or sent until someone edits them; "warnings" only inform the approver.
+ */
+export interface ModerationResult {
+  blocked: boolean
+  /** Codes only (never the matched text): threat | abuse | personal_id | prompt_leak | custom_term */
+  reasons: string[]
+  /** Codes: other_contact | link */
+  warnings: string[]
+}
+
+export interface DraftText {
+  subject?: string | null
+  body?: string | null
+}
+
+const ABUSE = /\b(fuck\w*|shit\w*|bastards?|bitch\w*|assholes?|cunts?|dickheads?|scumbags?|motherfuck\w*)\b/i
+// First-person or direct threats. Reporting a threat someone else made ("he said he would kill me") is not matched.
+const THREAT = [
+  /\b(i|we)\s+(will|'ll|shall|am going to|are going to|are gonna)\s+(kill|burn|bomb|blast|shoot|stab|beat|hurt|murder|destroy)\b/i,
+  /\byou\s+(will|'ll)\s+(pay|regret|die|be killed|be sorry)\b/i,
+  /\b(or else|otherwise)\b[^.]{0,40}\b(kill|burn|bomb|violence|blood)\b/i,
+]
+// Things a model only writes after prompt injection or a bad template.
+const PROMPT_LEAK = /<\/?citizen_text>|system prompt|as an ai (language )?model|ignore (all )?(the )?(previous|above) instructions/i
+const AADHAAR = /(?<![\w-])\d{4}[ -]?\d{4}[ -]?\d{4}(?![\w-])/
+const PAN = /(?<![\w-])[A-Z]{5}\d{4}[A-Z](?![\w-])/
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g
+const MOBILE = /(?<![\w-])(?:\+91[\s.-]?)?[6-9]\d{4}[\s.-]?\d{5}(?![\w-])/
+
+export function moderateDraft(texts: DraftText[], opts: { recipientEmails?: string[]; blockTerms?: string[] } = {}): ModerationResult {
+  const reasons = new Set<string>()
+  const warnings = new Set<string>()
+  const allowed = new Set((opts.recipientEmails ?? []).map((e) => e.toLowerCase()))
+  const terms = (opts.blockTerms ?? []).map((t) => t.trim().toLowerCase()).filter((t) => t.length >= 2)
+
+  for (const t of texts) {
+    const text = [t.subject, t.body].filter(Boolean).join('\n')
+    if (!text) continue
+    if (ABUSE.test(text)) reasons.add('abuse')
+    if (THREAT.some((r) => r.test(text))) reasons.add('threat')
+    if (PROMPT_LEAK.test(text)) reasons.add('prompt_leak')
+    if (AADHAAR.test(text) || PAN.test(text)) reasons.add('personal_id')
+    const lower = text.toLowerCase()
+    if (terms.some((x) => lower.includes(x))) reasons.add('custom_term')
+    if ((text.match(EMAIL) ?? []).some((e) => !allowed.has(e.toLowerCase())) || MOBILE.test(text)) warnings.add('other_contact')
+    if (/https?:\/\//i.test(text)) warnings.add('link')
+  }
+  return { blocked: reasons.size > 0, reasons: [...reasons], warnings: [...warnings] }
+}
+
+/** All language versions of a stored communication, so a bad Telugu version cannot slip past a clean English one. */
+export function communicationTexts(c: { subject: string | null; body: string | null; translations_json: Record<string, { subject?: string | null; body: string }> | null }): DraftText[] {
+  return [{ subject: c.subject, body: c.body }, ...Object.values(c.translations_json ?? {}).map((v) => ({ subject: v.subject, body: v.body }))]
+}

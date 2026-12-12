@@ -10,6 +10,7 @@ import { getBharosaSettings } from '../settings.js'
 import { runContentAgent, type ContentFormat } from '../ai/contentAgent.js'
 import { replyToForThread, sendEmail } from './emailProvider.js'
 import { sendWhatsApp } from './whatsapp.js'
+import { communicationTexts, moderateDraft, type ModerationResult } from './moderation.js'
 
 export type CommChannel = 'email' | 'whatsapp' | 'sms' | 'letter' | 'social_post'
 export type CommPurpose =
@@ -140,6 +141,13 @@ async function addCommEvent(commId: string, type: string, extra: { userId?: stri
   )
 }
 
+/** Moderation of what is stored on a communication right now (all language versions). */
+async function moderationOf(c: CommunicationRow): Promise<ModerationResult> {
+  const { flow } = await getBharosaSettings(c.organization_id)
+  const terms = Array.isArray(flow.moderationBlockTerms) ? flow.moderationBlockTerms.filter((t): t is string => typeof t === 'string') : []
+  return moderateDraft(communicationTexts(c), { recipientEmails: c.recipients_json.map((r) => r.email).filter((e): e is string => !!e), blockTerms: terms })
+}
+
 export async function getCommunication(orgId: string, id: string): Promise<CommunicationRow> {
   const res = await dbQuery<CommunicationRow>(`SELECT * FROM communications WHERE id = $1 AND organization_id = $2`, [id, orgId])
   if (!res.rows[0]) throw new HttpError(404, 'Communication not found')
@@ -200,6 +208,20 @@ export async function createDraftCommunication(args: {
   )
   const comm = res.rows[0]
   await addCommEvent(comm.id, 'created', { userId: args.createdByUserId, citizenId: args.createdByCitizenId, data: { ai_run_id: runId, fallback } })
+  const mod = await moderationOf(comm)
+  await dbQuery(`UPDATE communications SET summary_json = COALESCE(summary_json, '{}'::jsonb) || $2::jsonb WHERE id = $1`, [comm.id, JSON.stringify({ moderation: mod })])
+  comm.summary_json = { ...(comm.summary_json as Record<string, unknown> | null), moderation: mod } as typeof comm.summary_json
+  if (mod.blocked) {
+    await addCommEvent(comm.id, 'moderation_blocked', { data: { reasons: mod.reasons } })
+    const flow = await dbQuery<{ flow: string }>(`SELECT flow FROM tickets WHERE id = $1`, [args.ticketId])
+    if (flow.rows[0]?.flow === 'ai') {
+      await createEscalation({
+        orgId: args.orgId, ticketId: args.ticketId, target: 'gro', trigger: 'ai_uncertain',
+        reason: `An outgoing AI draft was blocked by the content rules (${mod.reasons.join(', ')}). Edit or reject it.`,
+        createdByAgent: 'content_agent', dedupeKey: `aiflow:draft_blocked:${args.ticketId}`,
+      })
+    }
+  }
   await recordCaseEvent({
     orgId: args.orgId,
     ticketId: args.ticketId,
@@ -280,6 +302,11 @@ export async function approveCommunication(args: {
   } else if (!args.approverUserId) {
     throw new HttpError(403, 'Staff approval required')
   }
+  const mod = await moderationOf(comm)
+  if (mod.blocked) {
+    await addCommEvent(comm.id, 'moderation_blocked', { userId: args.approverUserId, citizenId: args.approverCitizenId, data: { reasons: mod.reasons, at: 'approve' } })
+    throw new HttpError(422, 'This draft cannot be sent as written. Edit it or ask for a new draft.', 'DRAFT_BLOCKED')
+  }
   if (comm.created_by_user_id && comm.created_by_user_id === args.approverUserId && comm.purpose === 'public_post') {
     throw new HttpError(403, 'Public posts need approval from a different person')
   }
@@ -358,6 +385,12 @@ export async function deliverCommunication(orgId: string, id: string): Promise<{
   const comm = await getCommunication(orgId, id)
   if (['sent', 'delivered', 'bounced', 'received'].includes(comm.status)) return { status: comm.status }
   if (comm.status !== 'queued' && comm.status !== 'approved') throw new Error(`Communication ${id} not approved (status=${comm.status})`)
+  const sendCheck = await moderationOf(comm)
+  if (sendCheck.blocked) {
+    await addCommEvent(comm.id, 'moderation_blocked', { data: { reasons: sendCheck.reasons, at: 'send' } })
+    await dbQuery(`UPDATE communications SET status = 'failed', updated_at = now() WHERE id = $1`, [comm.id])
+    return { status: 'failed' }
+  }
   const settings = await getBharosaSettings(orgId)
   const ticket = comm.ticket_id
     ? (await dbQuery<{ ticket_number: string; citizen_name: string | null }>(
@@ -666,13 +699,16 @@ export async function listApprovalQueue(orgId: string, limit: number, offset: nu
 
 /** Citizen-safe projection of a communication. */
 export function citizenView(c: CommunicationRow) {
+  const blocked = !!(c.summary_json as { moderation?: { blocked?: boolean } } | null)?.moderation?.blocked
   return {
     id: c.id,
     channel: c.channel,
     direction: c.direction,
     purpose: c.purpose,
     status: c.status,
-    needs_your_approval: c.approval_by === 'citizen' && c.status === 'pending_approval',
+    needs_your_approval: c.approval_by === 'citizen' && c.status === 'pending_approval' && !blocked,
+    /** The content rules stopped this draft; the citizen cannot approve it. Support is told on AI-flow cases. */
+    blocked,
     language: c.language,
     subject: c.direction === 'outbound' ? c.subject : null,
     body: c.direction === 'outbound' ? c.body : null,
