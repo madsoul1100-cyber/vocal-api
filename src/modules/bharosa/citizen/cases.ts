@@ -17,6 +17,7 @@ import {
 } from '../cases/events.js'
 import { createEscalation } from '../cases/escalations.js'
 import { postMessage } from '../aiflow/thread.js'
+import { listSubtasks, progressOf } from '../aiflow/subtasks.js'
 import { postFlowMessage } from '../aiflow/orchestrator.js'
 import { enqueueJob } from '../jobs/queue.js'
 import { suggestAuthorities } from '../directory/routing.js'
@@ -401,6 +402,23 @@ export async function updateCaseConsents(citizen: CitizenRow, ticketId: string, 
 // ---------------------------------------------------------------------------
 
 /** Tracker link from the confirmation screen: no login, no PII. */
+/**
+ * What a tracking page may show about an AI-flow case: how far the plan is and whether a person has taken over.
+ * Step titles only on the private token link; the public status page gets the counts only.
+ */
+async function aiTrackingView(ticketId: string, withTitles: boolean) {
+  const [subtasks, support] = await Promise.all([
+    listSubtasks(ticketId),
+    dbQuery(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND dedupe_key LIKE 'aiflow:%' AND status IN ('open','acknowledged') LIMIT 1`, [ticketId]),
+  ])
+  return {
+    flow: 'ai' as const,
+    progress: progressOf(subtasks),
+    with_support: !!support.rowCount,
+    ...(withTitles ? { plan_steps: subtasks.map((s) => ({ title: s.title, status: s.status })) } : {}),
+  }
+}
+
 export async function trackByToken(orgId: string, token: string, lang: Language) {
   if (!token || token.length < 16) throw new HttpError(404, 'Not found')
   const res = await dbQuery<CitizenTicketRow>(
@@ -420,6 +438,7 @@ export async function trackByToken(orgId: string, token: string, lang: Language)
     updated_at: t.updated_at,
     status: statusBlock(t, lang),
     timeline: citizenTimeline(events, lang).map(({ id, type, text, at }) => ({ id, type, text, at })),
+    ...(t.flow === 'ai' ? await aiTrackingView(t.id, true) : {}),
   }
 }
 
@@ -456,6 +475,7 @@ export async function publicStatusByNumber(orgId: string, ticketNumber: string, 
     authority_contacted: sentToAuthority.rows[0].c > 0,
     authority_messages_sent: sentToAuthority.rows[0].c,
     authority_replied: replied.rows[0].c > 0,
+    ...(t.flow === 'ai' ? await aiTrackingView(t.id, false) : {}),
   }
 }
 

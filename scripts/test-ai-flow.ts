@@ -1336,3 +1336,40 @@ describe('AI flow monitor and threshold alerts', () => {
     assert.equal(await monitor.sendFlowThresholdAlerts(orgId), 0)
   })
 })
+
+describe('tracking pages for AI cases', () => {
+  it('the private tracking link shows plan progress and steps; the public status page only counts', async () => {
+    reset()
+    const cases = await import('../src/modules/bharosa/citizen/cases.js')
+    const { sha256 } = await import('../src/modules/bharosa/citizen/auth.js')
+    const id = await newTicket()
+    await orch.runCaseReview(orgId, id)
+    const token = 'tracking-token-0123456789abcdef'
+    await q(`UPDATE tickets SET tracking_token_hash = $2, public_status_enabled = true WHERE id = $1`, [id, sha256(token)])
+    await q(`UPDATE tasks SET status = 'closed' WHERE id = (SELECT t.id FROM tasks t JOIN task_tickets tt ON tt.task_id = t.id WHERE tt.ticket_id = $1 AND t.created_by_agent = 'planner' ORDER BY t.sort_order LIMIT 1)`, [id])
+
+    const tracked = await cases.trackByToken(orgId, token, 'en') as { flow?: string; progress?: { done: number; total: number; percent: number }; plan_steps?: { title: string; status: string }[]; with_support?: boolean }
+    assert.equal(tracked.flow, 'ai')
+    assert.deepEqual(tracked.progress, { done: 1, total: 3, percent: 33 })
+    assert.equal(tracked.plan_steps?.length, 3)
+    assert.equal(tracked.plan_steps?.filter((x) => x.status === 'done').length, 1)
+    assert.equal(tracked.with_support, false)
+
+    const ticketNumber = (await q<{ ticket_number: string }>(`SELECT ticket_number FROM tickets WHERE id = $1`, [id]))[0].ticket_number
+    const pub = await cases.publicStatusByNumber(orgId, ticketNumber, 'en') as { flow?: string; progress?: { percent: number }; plan_steps?: unknown }
+    assert.equal(pub.flow, 'ai')
+    assert.equal(pub.progress?.percent, 33)
+    assert.equal(pub.plan_steps, undefined, 'step titles can contain personal details: not on the public page')
+  })
+
+  it('a human-flow case looks exactly as before', async () => {
+    reset()
+    const cases = await import('../src/modules/bharosa/citizen/cases.js')
+    const { sha256 } = await import('../src/modules/bharosa/citizen/auth.js')
+    const id = await newTicket()
+    await q(`UPDATE tickets SET flow = 'human', tracking_token_hash = $2 WHERE id = $1`, [id, sha256('another-token-0123456789abcdef')])
+    const tracked = await cases.trackByToken(orgId, 'another-token-0123456789abcdef', 'en') as Record<string, unknown>
+    assert.equal(tracked.flow, undefined)
+    assert.equal(tracked.progress, undefined)
+  })
+})
