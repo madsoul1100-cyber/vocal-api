@@ -1,0 +1,103 @@
+import { dbQuery } from '@/lib/db.js'
+import {
+  createTicketAttachmentUploadUrl,
+  isValidTicketAttachmentStoragePath,
+  verifyTicketAttachmentObject,
+} from '@/services/attachmentService.js'
+import { HttpError, num, str, uuid } from '../common.js'
+import { enqueueJob } from '../jobs/queue.js'
+import { getBharosaSettings } from '../settings.js'
+import type { CitizenRow } from '../citizen/auth.js'
+import { postFlowMessage } from './orchestrator.js'
+
+interface OwnTicket {
+  id: string
+  organization_id: string
+  flow: string
+  stage: string
+  language: string | null
+}
+
+async function loadOwnAiTicket(citizen: CitizenRow, ticketId: string): Promise<OwnTicket> {
+  if (!uuid(ticketId)) throw new HttpError(400, 'Invalid case id')
+  const res = await dbQuery<OwnTicket>(
+    `SELECT id, organization_id, flow, stage, language FROM tickets WHERE id = $1 AND citizen_id = $2 AND organization_id = $3`,
+    [ticketId, citizen.id, citizen.organization_id],
+  )
+  const t = res.rows[0]
+  if (!t) throw new HttpError(404, 'Case not found')
+  if (t.flow !== 'ai') throw new HttpError(409, 'This case is not handled by the AI assistant', 'NOT_AI_FLOW')
+  return t
+}
+
+export async function getThread(citizen: CitizenRow, ticketId: string) {
+  const t = await loadOwnAiTicket(citizen, ticketId)
+  const msgs = await dbQuery<{ id: string; role: string; bot: string | null; body: string; language: string | null; attachments_json: unknown; created_at: string }>(
+    `SELECT id, role, bot, body, language, attachments_json, created_at FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at LIMIT 200`,
+    [t.id],
+  )
+  const last = msgs.rows[msgs.rows.length - 1]
+  return {
+    ticket_id: t.id,
+    messages: msgs.rows.map((m) => ({ id: m.id, role: m.role, bot: m.bot, body: m.body, language: m.language, attachments: m.attachments_json, created_at: m.created_at })),
+    // True while the AI is waiting for the citizen to answer.
+    awaiting_citizen: t.stage !== 'closed' && !!last && last.role !== 'citizen',
+    closed: t.stage === 'closed',
+  }
+}
+
+export async function postMessage(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) {
+  const t = await loadOwnAiTicket(citizen, ticketId)
+  if (t.stage === 'closed') throw new HttpError(409, 'Case is closed. Reopen it instead.', 'CASE_CLOSED')
+  const { flow } = await getBharosaSettings(t.organization_id)
+  const text = str(body.text, flow.maxMessageChars + 1)
+  if (!text) throw new HttpError(400, 'text is required')
+  if (text.length > flow.maxMessageChars) throw new HttpError(400, `Message is too long (max ${flow.maxMessageChars} characters)`, 'MESSAGE_TOO_LONG')
+  const today = await dbQuery<{ n: string }>(
+    `SELECT COUNT(*)::text AS n FROM case_ai_messages WHERE ticket_id = $1 AND created_at >= date_trunc('day', now())`,
+    [t.id],
+  )
+  if (Number(today.rows[0].n) >= flow.maxMessagesPerTicketPerDay) {
+    throw new HttpError(429, 'Too many messages on this case today. Please try again tomorrow.', 'MESSAGE_LIMIT')
+  }
+  const id = await postFlowMessage({ orgId: t.organization_id, ticketId: t.id, role: 'citizen', body: text, language: t.language })
+  await enqueueJob({ type: 'ai_case_review', orgId: t.organization_id, payload: { ticket_id: t.id, message_id: id }, idempotencyKey: `ai_case_review:msg:${id}` })
+  return { id }
+}
+
+export async function issueThreadEvidenceUploadUrl(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) {
+  const t = await loadOwnAiTicket(citizen, ticketId)
+  if (t.stage === 'closed') throw new HttpError(409, 'Case is closed', 'CASE_CLOSED')
+  const count = await dbQuery<{ n: string }>(`SELECT COUNT(*)::text AS n FROM ticket_attachments WHERE ticket_id = $1`, [t.id])
+  if (Number(count.rows[0].n) >= 20) throw new HttpError(400, 'Maximum 20 files per complaint')
+  const result = await createTicketAttachmentUploadUrl({
+    org_id: t.organization_id, ticket_id: t.id,
+    file_name: str(body.file_name, 200) ?? 'evidence', mime_type: str(body.mime_type, 100) ?? '', file_size_bytes: num(body.file_size_bytes) ?? 0,
+  })
+  if ('error' in result) throw new HttpError(400, result.error)
+  return result
+}
+
+export async function completeThreadEvidence(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) {
+  const t = await loadOwnAiTicket(citizen, ticketId)
+  if (t.stage === 'closed') throw new HttpError(409, 'Case is closed', 'CASE_CLOSED')
+  const storagePath = str(body.storage_path, 500)
+  if (!storagePath || !isValidTicketAttachmentStoragePath(storagePath, t.organization_id, t.id)) throw new HttpError(400, 'Invalid storage_path')
+  if (!(await verifyTicketAttachmentObject(storagePath))) throw new HttpError(400, 'Upload not found in storage')
+  const mime = str(body.mime_type, 100)
+  const name = str(body.file_name, 200) ?? 'evidence'
+  const res = await dbQuery<{ id: string }>(
+    `INSERT INTO ticket_attachments (ticket_id, file_name, storage_path, mime_type, file_size_bytes, attachment_type, visibility, sha256, provenance)
+     VALUES ($1,$2,$3,$4,$5,
+       CASE WHEN $4 LIKE 'image/%' THEN 'image' WHEN $4 LIKE 'video/%' THEN 'video' WHEN $4 LIKE 'audio/%' THEN 'audio'
+            WHEN $4 = 'application/pdf' THEN 'document' ELSE 'other' END,
+       'citizen', $6, 'citizen_web_upload') RETURNING id`,
+    [t.id, name, storagePath, mime ?? '', num(body.file_size_bytes), str(body.sha256, 64)],
+  )
+  const id = await postFlowMessage({
+    orgId: t.organization_id, ticketId: t.id, role: 'citizen', body: name, language: t.language,
+    attachments: [{ attachment_id: res.rows[0].id, file_name: name, mime_type: mime }],
+  })
+  await enqueueJob({ type: 'ai_case_review', orgId: t.organization_id, payload: { ticket_id: t.id, message_id: id }, idempotencyKey: `ai_case_review:msg:${id}` })
+  return { id: res.rows[0].id }
+}

@@ -333,6 +333,20 @@ async function convertSubmission(
     .filter(Boolean)
     .join('\n\n')
 
+  // AI-only flow: only complaints filed in the citizen app by an OTP-verified phone, and only when the org
+  // flag is on. The ticket remembers its flow; later flag changes never affect it.
+  const flowSettings = (await getBharosaSettings(citizen.organization_id)).flow
+  const aiFlow = flowSettings.aiOnly && opts.channel === 'web' && opts.phoneVerified
+  if (aiFlow) {
+    const today = await dbQuery<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM tickets WHERE citizen_id = $1 AND flow = 'ai' AND created_at >= date_trunc('day', now())`,
+      [citizen.id],
+    )
+    if (Number(today.rows[0].n) >= flowSettings.maxNewCasesPerCitizenPerDay) {
+      throw new HttpError(429, 'You have reached the daily limit for new complaints. Please try again tomorrow.', 'DAILY_CASE_LIMIT')
+    }
+  }
+
   const staffUserId = opts.actor.type === 'user' ? opts.actor.userId : null
   const created = await createTicket({
     organizationId: citizen.organization_id,
@@ -356,10 +370,6 @@ async function convertSubmission(
   const tracking = newTrackingToken()
   const category = categoryLabel ? await resolveIssueCategoryId(citizen.organization_id, categoryLabel) : null
   const shareExact = consentMap.get('location_exact') !== false
-  // AI-only flow: only complaints filed in the citizen app by an OTP-verified phone, and only when the org
-  // flag is on. The ticket remembers its flow; later flag changes never affect it.
-  const flowSettings = (await getBharosaSettings(citizen.organization_id)).flow
-  const aiFlow = flowSettings.aiOnly && opts.channel === 'web' && opts.phoneVerified
 
   await dbQuery(
     `UPDATE tickets SET

@@ -1,5 +1,6 @@
 import { dbQuery, getPool } from '@/lib/db.js'
 import { updateTicketStage } from '@/services/ticketService.js'
+import { resolveAndApplyTicketTerritory } from '@/services/territoryResolveService.js'
 import { recordCaseEvent } from '../cases/events.js'
 import { createEscalation, type EscalationTrigger } from '../cases/escalations.js'
 import { getBharosaSettings } from '../settings.js'
@@ -53,12 +54,15 @@ interface TicketRow {
   location_text: string | null
   category_name: string | null
   citizen_id: string | null
+  territory_id: string | null
+  latitude: number | null
+  longitude: number | null
 }
 
 async function loadContext(orgId: string, ticketId: string): Promise<{ t: TicketRow; ctx: CaseContext } | null> {
   const res = await dbQuery<TicketRow>(
     `SELECT t.id, t.flow, t.stage, t.language, t.title, t.normalized_summary, t.original_issue_text, t.location_text,
-            c.name AS category_name, t.citizen_id
+            c.name AS category_name, t.citizen_id, t.territory_id, t.latitude, t.longitude
      FROM tickets t LEFT JOIN issue_categories c ON c.id = t.category_id
      WHERE t.id = $1 AND t.organization_id = $2`,
     [ticketId, orgId],
@@ -132,6 +136,18 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
   if (t.stage === 'closed') return { skipped: 'closed' }
   const lang = ctx.language
   const { flow } = await getBharosaSettings(orgId)
+
+  // Area (territory) is kept for dashboards and maps; no worker is assigned in the AI flow.
+  if (!t.territory_id) {
+    try {
+      await resolveAndApplyTicketTerritory({
+        ticketId, organizationId: orgId, locationText: t.location_text, issueText: t.original_issue_text,
+        latitude: t.latitude, longitude: t.longitude,
+      })
+    } catch (err) {
+      console.error('[aiflow] territory resolve failed', err instanceof Error ? err.message : err)
+    }
+  }
 
   if (await budgetExceeded(orgId, flow.dailyBudgetUsd)) {
     await handToSupport({ orgId, ticketId, lang, trigger: 'ai_budget_cap', reason: 'Daily AI budget reached', message: AI_TROUBLE[lang] })

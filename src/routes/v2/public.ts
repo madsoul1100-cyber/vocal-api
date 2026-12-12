@@ -59,6 +59,7 @@ import {
   rejectCommunication,
 } from '@/modules/bharosa/comms/communications.js'
 import { listPublicFeed } from '@/modules/bharosa/feed/feed.js'
+import { completeThreadEvidence, getThread, issueThreadEvidenceUploadUrl, postMessage } from '@/modules/bharosa/aiflow/thread.js'
 import { translateTexts } from '@/modules/bharosa/ai/translation.js'
 import { handleGuideTurn } from '@/modules/bharosa/guide/agent.js'
 import { sarvamConfigured, synthesizeSpeech, transcribeSpeech } from '@/modules/bharosa/guide/sarvam.js'
@@ -294,6 +295,19 @@ citizen.post('/cases/:id/feedback', route(async (req, res) => {
 citizen.post('/cases/:id/reopen', route(async (req, res) => {
   await reopenCase(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {})
   res.json({ ok: true })
+}))
+// AI-only flow: bot <-> citizen thread (only for cases with flow = 'ai')
+citizen.get('/cases/:id/thread', route(async (req, res) => {
+  res.json(await getThread(citizenFromReq(req), uuidParam(req, 'id')))
+}))
+citizen.post('/cases/:id/messages', rateLimit({ windowMs: 60_000, max: 12, key: (r) => `aimsg:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  res.status(201).json(await postMessage(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
+}))
+citizen.post('/cases/:id/evidence/upload-url', rateLimit({ windowMs: 60_000, max: 20, key: (r) => `aiev:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  res.json(await issueThreadEvidenceUploadUrl(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
+}))
+citizen.post('/cases/:id/evidence', route(async (req, res) => {
+  res.status(201).json(await completeThreadEvidence(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
 }))
 citizen.put('/cases/:id/consents', route(async (req, res) => {
   res.json(await updateCaseConsents(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}, clientIp(req)))
