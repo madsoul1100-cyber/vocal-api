@@ -864,6 +864,7 @@ describe('quiet citizens: reminders and auto-close', () => {
   const ageCitizen = async (id: string, days: number) => {
     await q(`UPDATE tickets SET created_at = now() - make_interval(days => $2) WHERE id = $1`, [id, days])
     await q(`UPDATE case_ai_messages SET created_at = now() - make_interval(days => $2) WHERE ticket_id = $1`, [id, days])
+    await q(`UPDATE tasks SET updated_at = now() - make_interval(days => $2) WHERE id IN (SELECT task_id FROM task_tickets WHERE ticket_id = $1)`, [id, days])
   }
 
   it('reminds at day 3 and day 7 once each, closes at day 14, and the citizen can reopen', async () => {
@@ -907,5 +908,94 @@ describe('quiet citizens: reminders and auto-close', () => {
     await orch.runCaseReview(orgId, handed)
     await ageCitizen(handed, 20)
     assert.deepEqual(await followUpQuietAiCases(orgId), { reminded: 0, closed: 0 })
+  })
+})
+
+describe('review fixes: races, resets and staff views', () => {
+  const taskIds = async (id: string) => (await q<{ id: string }>(`SELECT t.id FROM tasks t JOIN task_tickets tt ON tt.task_id = t.id WHERE tt.ticket_id = $1 ORDER BY t.sort_order`, [id])).map((r) => r.id)
+  const planned = async () => { const id = await newTicket(); await orch.runCaseReview(orgId, id); return id }
+  const finishAll = async (id: string) => { for (const t of await taskIds(id)) await thread.setSubtaskStatus(citizenRow(citizenId), id, t, { status: 'done' }) }
+  const dropJobs = (id: string) => q(`DELETE FROM jobs WHERE job_type = 'ai_case_review' AND payload->>'ticket_id' = $1`, [id])
+  const age = async (id: string, days: number) => {
+    await q(`UPDATE case_ai_messages SET created_at = now() - make_interval(days => $2) WHERE ticket_id = $1`, [id, days])
+    await q(`UPDATE tasks SET updated_at = now() - make_interval(days => $2) WHERE id IN (SELECT task_id FROM task_tickets WHERE ticket_id = $1)`, [id, days])
+  }
+
+  it('two "Not yet" taps at once count as one round', async () => {
+    reset()
+    const id = await planned()
+    await finishAll(id)
+    const results = await Promise.allSettled([
+      thread.answerResolution(citizenRow(citizenId), id, { resolved: false }),
+      thread.answerResolution(citizenRow(citizenId), id, { resolved: false }),
+    ])
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
+    assert.equal((await q(`SELECT 1 FROM escalations WHERE ticket_id = $1`, [id])).length, 0, 'not handed to support after one round')
+    await dropJobs(id)
+  })
+
+  it('declined rounds start again after a hand-over', async () => {
+    reset()
+    const id = await planned()
+    await finishAll(id)
+    await thread.answerResolution(citizenRow(citizenId), id, { resolved: false })
+    await orch.runCaseReview(orgId, id)
+    await dropJobs(id)
+    const ids = await taskIds(id)
+    await thread.setSubtaskStatus(citizenRow(citizenId), id, ids[0], { status: 'open' })
+    await thread.setSubtaskStatus(citizenRow(citizenId), id, ids[0], { status: 'done' })
+    assert.equal((await thread.answerResolution(citizenRow(citizenId), id, { resolved: false })).handed_to_support, true)
+    // support resolves the hand-over without converting; the citizen comes back
+    await q(`UPDATE escalations SET status = 'resolved' WHERE ticket_id = $1`, [id])
+    await q(`UPDATE tickets SET stage = 'in_progress' WHERE id = $1`, [id])
+    await thread.setSubtaskStatus(citizenRow(citizenId), id, ids[0], { status: 'open' })
+    await thread.setSubtaskStatus(citizenRow(citizenId), id, ids[0], { status: 'done' })
+    assert.equal((await thread.answerResolution(citizenRow(citizenId), id, { resolved: false })).handed_to_support, false, 'first decline of the new round')
+    await dropJobs(id)
+  })
+
+  it('ticking steps counts as activity, so the case is not auto-closed', async () => {
+    reset()
+    const { followUpQuietAiCases } = await import('../src/modules/bharosa/aiflow/followups.js')
+    const id = await planned()
+    await age(id, 20)
+    await q(`UPDATE tickets SET created_at = now() - interval '20 days' WHERE id = $1`, [id])
+    const [first] = await taskIds(id)
+    await thread.setSubtaskStatus(citizenRow(citizenId), id, first, { status: 'done' })
+    assert.deepEqual(await followUpQuietAiCases(orgId), { reminded: 0, closed: 0 })
+  })
+
+  it('a case support has open is never reminded or auto-closed', async () => {
+    reset()
+    const { followUpQuietAiCases } = await import('../src/modules/bharosa/aiflow/followups.js')
+    const id = await planned()
+    await age(id, 20)
+    await q(`UPDATE tickets SET created_at = now() - interval '20 days' WHERE id = $1`, [id])
+    await q(`INSERT INTO escalations (organization_id, ticket_id, target, trigger_type, reason, dedupe_key) VALUES ($1,$2,'gro','citizen_reopen','x','reopen:test')`, [orgId, id])
+    assert.deepEqual(await followUpQuietAiCases(orgId), { reminded: 0, closed: 0 })
+  })
+
+  it('the resolution question is not asked while a citizen message waits for its reply', async () => {
+    reset()
+    const id = await planned()
+    await orch.postFlowMessage({ orgId, ticketId: id, role: 'citizen', body: 'One more thing', language: 'en' })
+    await finishAll(id)
+    assert.equal((await thread.getThread(citizenRow(citizenId), id)).resolution_pending, false)
+  })
+
+  it('convert-to-human cancels plan steps and hides them from staff task lists', async () => {
+    reset()
+    const { listTasks } = await import('../src/modules/bharosa/cases/tasks.js')
+    const id = await planned()
+    const ids = await taskIds(id)
+    const user = (await q<{ id: string }>(`SELECT id FROM users WHERE organization_id = $1 LIMIT 1`, [orgId]))[0]
+    const staff = { id: user.id, organization_id: orgId }
+    const before = await listTasks({ orgId, user: { id: user.id, role: 'super_admin' }, ticketId: id, limit: 50, offset: 0 } as never)
+    assert.equal(before.count, 0, 'planner tasks are not in the staff task list')
+    const support = await import('../src/modules/bharosa/aiflow/support.js')
+    await support.convertToHuman(staff as never, id, {})
+    const rows = await q<{ status: string }>(`SELECT status FROM tasks WHERE id = ANY($1::uuid[])`, [ids])
+    assert.ok(rows.every((r) => r.status === 'cancelled'))
+    await q(`DELETE FROM jobs WHERE job_type = 'post_case_create' AND payload->>'ticket_id' = $1`, [id])
   })
 })

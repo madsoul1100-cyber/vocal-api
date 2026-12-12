@@ -10,6 +10,7 @@ import { HttpError, num, str, uuid } from '../common.js'
 import { enqueueJob } from '../jobs/queue.js'
 import { getBharosaSettings } from '../settings.js'
 import type { CitizenRow } from '../citizen/auth.js'
+import { withActionLock, supportOwnsCase } from './locks.js'
 import { closeCase, handOverRoundsExhausted, postFlowMessage } from './orchestrator.js'
 import { listSubtasks, progressOf, resolutionPending } from './subtasks.js'
 import { recordCaseEvent } from '../cases/events.js'
@@ -153,7 +154,10 @@ const THANKS = { en: 'Glad it is resolved. Thank you for using Bharosa.', te: '�
 const STILL_OPEN = { en: 'This is still not resolved.', te: 'ఇది ఇంకా పరిష్కారం కాలేదు.' } as const
 
 /** The citizen ticks a subtask done, skipped or open again. When none are left open, the AI asks if the problem is resolved. */
-export async function setSubtaskStatus(citizen: CitizenRow, ticketId: string, taskId: string, body: Record<string, unknown>) {
+export const setSubtaskStatus = (citizen: CitizenRow, ticketId: string, taskId: string, body: Record<string, unknown>) =>
+  withActionLock(ticketId, () => setSubtaskStatusLocked(citizen, ticketId, taskId, body))
+
+async function setSubtaskStatusLocked(citizen: CitizenRow, ticketId: string, taskId: string, body: Record<string, unknown>) {
   const t = await loadOwnAiTicket(citizen, ticketId)
   if (t.stage === 'closed') throw new HttpError(409, 'Case is closed', 'CASE_CLOSED')
   const wanted = { done: 'closed', skipped: 'cancelled', open: 'in_progress' }[String(body.status)]
@@ -166,7 +170,10 @@ export async function setSubtaskStatus(citizen: CitizenRow, ticketId: string, ta
   )
   if (!upd.rowCount) throw new HttpError(404, 'Subtask not found')
   const subtasks = await listSubtasks(t.id)
-  if (subtasks.length && subtasks.every((s) => s.status !== 'open') && !(await resolutionPending(t.id))) {
+  // Do not ask while a person owns the case, or while a citizen message is still waiting for its reply.
+  const last = await dbQuery<{ role: string }>(`SELECT role FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`, [t.id])
+  const waitingOnBot = last.rows[0]?.role === 'citizen'
+  if (subtasks.length && subtasks.every((s) => s.status !== 'open') && !waitingOnBot && !(await supportOwnsCase(t.id)) && !(await resolutionPending(t.id))) {
     const lang = t.language === 'en' ? 'en' : 'te'
     await postFlowMessage({ orgId: t.organization_id, ticketId: t.id, role: 'bot', bot: 'tracker', body: ASK[lang], language: lang })
     await recordCaseEvent({ orgId: t.organization_id, ticketId: t.id, type: 'ai_resolution_asked', actorType: 'ai_agent', actorLabel: 'tracker', visibility: 'internal', reason: 'All subtasks finished', data: {} })
@@ -175,7 +182,10 @@ export async function setSubtaskStatus(citizen: CitizenRow, ticketId: string, ta
 }
 
 /** Answer to "is this resolved?". Yes closes the case; No gives the AI two more rounds, then a person. */
-export async function answerResolution(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) {
+export const answerResolution = (citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) =>
+  withActionLock(ticketId, () => answerResolutionLocked(citizen, ticketId, body))
+
+async function answerResolutionLocked(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) {
   const t = await loadOwnAiTicket(citizen, ticketId)
   if (t.stage === 'closed' || !(await resolutionPending(t.id))) throw new HttpError(409, 'There is no open question to answer', 'NO_RESOLUTION_PENDING')
   if (typeof body.resolved !== 'boolean') throw new HttpError(400, 'resolved must be true or false')
@@ -190,11 +200,13 @@ export async function answerResolution(citizen: CitizenRow, ticketId: string, bo
   if (body.resolved) {
     await dbQuery(`UPDATE tickets SET citizen_feedback_json = $2 WHERE id = $1`, [t.id, JSON.stringify({ rating, resolved: true, comment, at: new Date().toISOString() })])
     await closeCase(t.id, 'resolved_by_organization', 'resolved_by_org', 'Citizen confirmed the problem is resolved')
+    await dbQuery(`UPDATE escalations SET status = 'resolved', handled_at = now(), resolution_note = 'Citizen confirmed the problem is resolved' WHERE ticket_id = $1 AND dedupe_key LIKE 'aiflow:%' AND status IN ('open','acknowledged')`, [t.id])
     await postFlowMessage({ orgId, ticketId: t.id, role: 'bot', bot: 'tracker', body: THANKS[lang], language: lang })
     return { closed: true }
   }
   await recordCaseEvent({ orgId, ticketId: t.id, type: 'ai_resolution_declined', actorType: 'citizen', actorCitizenId: citizen.id, visibility: 'internal', reason: comment ?? 'Not resolved', data: {} })
-  const declined = await dbQuery<{ n: string }>(`SELECT COUNT(*)::text AS n FROM case_events WHERE ticket_id = $1 AND event_type = 'ai_resolution_declined'`, [t.id])
+  const declined = await dbQuery<{ n: string }>(`SELECT COUNT(*)::text AS n FROM case_events WHERE ticket_id = $1 AND event_type = 'ai_resolution_declined'
+     AND created_at > COALESCE((SELECT max(created_at) FROM case_events WHERE ticket_id = $1 AND event_type IN ('case_reopened','ai_rounds_reset')), 'epoch')`, [t.id])
   if (Number(declined.rows[0].n) >= 2) {
     await handOverRoundsExhausted(orgId, t.id, lang)
     return { closed: false, handed_to_support: true }

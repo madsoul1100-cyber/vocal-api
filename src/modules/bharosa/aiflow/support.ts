@@ -5,6 +5,7 @@ import { recordCaseEvent } from '../cases/events.js'
 import { updateEscalationStatus } from '../cases/escalations.js'
 import { enqueueJob } from '../jobs/queue.js'
 import { getBharosaSettings } from '../settings.js'
+import { reviewRunning, withActionLock } from './locks.js'
 import { postFlowMessage } from './orchestrator.js'
 
 interface Staff { id: string; organization_id: string }
@@ -63,11 +64,18 @@ export async function supportReply(staff: Staff, ticketId: string, body: Record<
  * Take the case out of the AI flow: from now on it follows the normal human route (triage, verification, workers).
  * The citizen is told in the thread, and every open AI hand-over is resolved.
  */
-export async function convertToHuman(staff: Staff, ticketId: string, body: Record<string, unknown>) {
+export const convertToHuman = (staff: Staff, ticketId: string, body: Record<string, unknown>) =>
+  withActionLock(ticketId, () => convertToHumanLocked(staff, ticketId, body))
+
+async function convertToHumanLocked(staff: Staff, ticketId: string, body: Record<string, unknown>) {
   const t = await loadAiTicket(staff.organization_id, ticketId)
   if (t.stage === 'closed') throw new HttpError(409, 'Case is closed. Reopen it first.', 'CASE_CLOSED')
   const note = str(body.note, 1000)
+  // A review running right now could overwrite the new stage; ask support to retry in a moment.
+  if (await reviewRunning(t.id)) throw new HttpError(409, 'The AI is working on this case right now. Try again in a minute.', 'AI_BUSY')
   await dbQuery(`UPDATE tickets SET flow = 'human', needs_triage = true WHERE id = $1`, [t.id])
+  // Plan steps belong to the AI flow only: close them so they do not linger on a human case.
+  await dbQuery(`UPDATE tasks SET status = 'cancelled', updated_at = now() WHERE created_by_agent = 'planner' AND status = 'in_progress' AND id IN (SELECT task_id FROM task_tickets WHERE ticket_id = $1)`, [t.id])
   const moved = await updateTicketStage(t.id, 'to_do', 'new_awaiting_triage', staff.id, `Converted from AI flow to human by support${note ? `: ${note}` : ''}`, false)
   if (!moved.success) throw new HttpError(500, 'Could not move the case to the human queue')
   const open = await dbQuery<{ id: string }>(`SELECT id FROM escalations WHERE ticket_id = $1 AND dedupe_key LIKE 'aiflow:%' AND status IN ('open','acknowledged')`, [t.id])

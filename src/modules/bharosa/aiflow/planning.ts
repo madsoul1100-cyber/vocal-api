@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { dbQuery } from '@/lib/db.js'
+import { dbQuery, getPool } from '@/lib/db.js'
 import { GROUNDING_RULES, llmJson } from "../ai/llm.js"
 import { recordCaseEvent } from '../cases/events.js'
 import { clean, fence, UNTRUSTED_NOTE, type CaseContext } from './bots.js'
@@ -50,7 +50,7 @@ ${GROUNDING_RULES}
 JSON shape: {"subtasks":[{"title":"","description":"","who":"citizen|authority|ai"}]}`
   return llmJson({
     agent: 'planner', promptVersion: 'planner.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId,
-    language: c.language, system, user: caseBlock(c), schema: PlannerSchema, temperature: 0.2, maxTokens: 1200,
+    language: c.language, system, user: caseBlock(c), schema: PlannerSchema, temperature: 0.2, maxTokens: 3000,
   })
 }
 
@@ -68,7 +68,7 @@ JSON shape: {"advice":[{"index":0,"steps":[""],"uncertain":false}]}`
   const user = `${caseBlock(c)}\nSubtasks:\n${fence('citizen_text', subtasks.map((s, i) => `${i}. ${s.title} (${s.who}) ${s.description}`).join('\n'))}`
   return llmJson({
     agent: 'advisor', promptVersion: 'advisor.v1', policyVersion: policy.version, orgId: c.orgId, ticketId: c.ticketId,
-    language: c.language, system, user, schema: AdvisorSchema, temperature: 0.2, maxTokens: 1800,
+    language: c.language, system, user, schema: AdvisorSchema, temperature: 0.2, maxTokens: 4000,
   })
 }
 
@@ -84,16 +84,27 @@ export const hasPlan = async (ticketId: string): Promise<boolean> =>
  */
 export async function saveSubtasks(orgId: string, ticketId: string, plan: PlannerResult, advice: AdvisorResult | null): Promise<string[]> {
   const ids: string[] = []
-  for (const [i, s] of plan.subtasks.entries()) {
+  // One transaction: a crash must never leave a half plan (hasPlan would then be true forever).
+  const client = await getPool().connect()
+  try {
+    await client.query('BEGIN')
+    for (const [i, s] of plan.subtasks.entries()) {
     const a = advice?.advice.find((x) => x.index === i)
-    const res = await dbQuery<{ id: string }>(
+    const res = await client.query<{ id: string }>(
       `INSERT INTO tasks (organization_id, title, description, task_type, status, sort_order, created_by_agent, solution_json)
        VALUES ($1,$2,$3,$4,'in_progress',$5,'planner',$6) RETURNING id`,
       [orgId, clean(s.title, 300), clean(s.description, 2000) || null, WHO_TO_TYPE[s.who], i,
         JSON.stringify({ who: s.who, steps: (a?.steps ?? []).map((x) => clean(x, 240)), uncertain: a ? a.uncertain : true })],
     )
-    await dbQuery(`INSERT INTO task_tickets (task_id, ticket_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [res.rows[0].id, ticketId])
+    await client.query(`INSERT INTO task_tickets (task_id, ticket_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [res.rows[0].id, ticketId])
     ids.push(res.rows[0].id)
+    }
+    await client.query('COMMIT')
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => undefined)
+    throw err
+  } finally {
+    client.release()
   }
   await recordCaseEvent({
     orgId, ticketId, type: 'ai_plan_created', actorType: 'ai_agent', actorLabel: 'planner', visibility: 'internal',

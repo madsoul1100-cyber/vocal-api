@@ -130,6 +130,8 @@ async function handToSupport(a: {
 /** The citizen said "not resolved" a second time: a person takes over. */
 export async function handOverRoundsExhausted(orgId: string, ticketId: string, lang: Lang) {
   await handToSupport({ orgId, ticketId, lang, trigger: 'ai_rounds_exhausted', reason: 'Citizen still says the problem is not resolved after two rounds', message: SUPPORT_NOTIFIED[lang], bot: 'tracker' })
+  // Next time this case comes back to the AI, the citizen gets two fresh rounds.
+  await recordCaseEvent({ orgId, ticketId, type: 'ai_rounds_reset', actorType: 'ai_agent', actorLabel: 'tracker', visibility: 'internal', reason: 'Hand-over after two declined rounds', data: {} })
 }
 
 /** Planner then Advisor. A failed Planner hands the case to support; a failed Advisor only leaves the steps marked "double-check". */
