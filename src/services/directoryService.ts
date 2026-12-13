@@ -24,6 +24,8 @@ export interface DirectoryContact {
   availability_notes: string | null
   internal_notes: string | null
   verification_status: string
+  /** Official office that citizens can pick as a recipient of a grievance email. */
+  is_public_authority: boolean
   active: boolean
 }
 
@@ -69,7 +71,7 @@ async function listDirectoryContactsPg(
 
   const res = await dbQuery<DirectoryContact>(
     `SELECT id, contact_name, organization_name, role_designation, phone, phone_alternate,
-            email, availability_notes, internal_notes, verification_status, active
+            email, availability_notes, internal_notes, verification_status, is_public_authority, active
      FROM directory_contacts
      WHERE ${where}
      ORDER BY contact_name ASC
@@ -95,6 +97,10 @@ export interface DirectoryListV2Options {
 
 export interface DirectoryContactV2 extends DirectoryContact {
   categories: string[]
+  /** Areas this office covers (none = state-wide). */
+  territories: { id: string; name: string }[]
+  /** Issue types this office handles (matched against the case category). */
+  handles: string[]
 }
 
 export interface DirectoryListV2Result {
@@ -182,10 +188,90 @@ async function attachContactCategories(
     list.push(row.tag_value)
     byContact.set(row.contact_id, list)
   }
+  const areaRes = await dbQuery<{ contact_id: string; id: string; name: string }>(
+    `SELECT dct.contact_id, t.id, t.name FROM directory_contact_territories dct
+     JOIN territories t ON t.id = dct.territory_id
+     WHERE dct.contact_id = ANY($1::uuid[]) ORDER BY t.name`,
+    [ids],
+  )
+  const handleRes = await dbQuery<{ contact_id: string; tag_value: string }>(
+    `SELECT contact_id, tag_value FROM directory_contact_tags
+     WHERE tag_type = 'issue_type' AND contact_id = ANY($1::uuid[]) ORDER BY tag_value`,
+    [ids],
+  )
+  const areas = new Map<string, { id: string; name: string }[]>()
+  for (const r of areaRes.rows) areas.set(r.contact_id, [...(areas.get(r.contact_id) ?? []), { id: r.id, name: r.name }])
+  const handles = new Map<string, string[]>()
+  for (const r of handleRes.rows) handles.set(r.contact_id, [...(handles.get(r.contact_id) ?? []), r.tag_value])
   return contacts.map((c) => ({
     ...c,
     categories: byContact.get(c.id) ?? [],
+    territories: areas.get(c.id) ?? [],
+    handles: handles.get(c.id) ?? [],
   }))
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const MAX_AREAS = 10
+const MAX_HANDLES = 10
+
+/** `undefined` = not sent (leave as is); an Error message = invalid. */
+export function parseAreaIds(raw: unknown): string[] | undefined | { error: string } {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.length > MAX_AREAS || !raw.every((x) => typeof x === 'string' && UUID_RE.test(x))) {
+    return { error: `territory_ids must be up to ${MAX_AREAS} ids` }
+  }
+  return [...new Set(raw as string[])]
+}
+
+export function parseHandles(raw: unknown): string[] | undefined | { error: string } {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.length > MAX_HANDLES || !raw.every((x) => typeof x === 'string')) {
+    return { error: `handles must be up to ${MAX_HANDLES} short texts` }
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const x of raw as string[]) {
+    const v = x.trim().slice(0, 80)
+    if (v && !seen.has(v.toLowerCase())) { seen.add(v.toLowerCase()); out.push(v) }
+  }
+  return out
+}
+
+/** Replaces the areas and issue-type tags of a contact. Areas must belong to the org. */
+async function saveContactRouting(orgId: string, contactId: string, areas: string[] | undefined, handles: string[] | undefined) {
+  if (areas) {
+    if (areas.length) {
+      const ok = await dbQuery(`SELECT 1 FROM territories WHERE organization_id = $1 AND id = ANY($2::uuid[])`, [orgId, areas])
+      if (ok.rowCount !== areas.length) return 'One or more areas do not exist'
+    }
+    await dbQuery(`DELETE FROM directory_contact_territories WHERE contact_id = $1`, [contactId])
+    if (areas.length) {
+      await dbQuery(`INSERT INTO directory_contact_territories (contact_id, territory_id) SELECT $1, unnest($2::uuid[])`, [contactId, areas])
+    }
+  }
+  if (handles) {
+    await dbQuery(`DELETE FROM directory_contact_tags WHERE contact_id = $1 AND tag_type = 'issue_type'`, [contactId])
+    if (handles.length) {
+      await dbQuery(`INSERT INTO directory_contact_tags (contact_id, tag_type, tag_value) SELECT $1, 'issue_type', unnest($2::text[])`, [contactId, handles])
+    }
+  }
+  return null
+}
+
+/** Area picker for the directory form: flat search over the org's territories, nearest to the top of the hierarchy first. */
+export async function searchDirectoryAreas(orgId: string, search: string, limit = 20) {
+  const q = search.trim().replace(/[%_\\]/g, '').slice(0, 60)
+  const r = await dbQuery<{ id: string; name: string; level: string; parent: string | null }>(
+    `SELECT t.id, t.name, l.label AS level, p.name AS parent
+     FROM territories t
+     JOIN territory_level_definitions l ON l.id = t.level_definition_id
+     LEFT JOIN territories p ON p.id = t.parent_territory_id
+     WHERE t.organization_id = $1 AND t.active = true AND ($2 = '' OR t.name ILIKE $3)
+     ORDER BY l.level_order, t.name LIMIT $4`,
+    [orgId, q, `%${q}%`, Math.min(50, Math.max(1, limit))],
+  )
+  return r.rows.map((a) => ({ id: a.id, name: a.name, level: a.level, parent: a.parent }))
 }
 
 function appendDirectoryV2Filters(
@@ -259,7 +345,7 @@ async function listDirectoryContactsV2Pg(
             directory_contacts.phone, directory_contacts.phone_alternate,
             directory_contacts.email, directory_contacts.availability_notes,
             directory_contacts.internal_notes, directory_contacts.verification_status,
-            directory_contacts.active
+            directory_contacts.is_public_authority, directory_contacts.active
      FROM directory_contacts
      WHERE ${where}
      ORDER BY directory_contacts.contact_name ASC
@@ -300,6 +386,11 @@ export async function createDirectoryContact(
     ? String(body.verification_status)
     : 'unverified'
 
+  const areas = parseAreaIds(body.territory_ids)
+  const handles = parseHandles(body.handles)
+  const bad = [areas, handles].find((x) => x && !Array.isArray(x)) as { error: string } | undefined
+  if (bad) return { ok: false as const, status: 400, error: bad.error }
+
   const dbClient = createDbClient()
   const insert = {
     organization_id: user.organization_id,
@@ -312,6 +403,7 @@ export async function createDirectoryContact(
     availability_notes: clean(body.availability_notes, 500),
     internal_notes: clean(body.internal_notes, 1000),
     verification_status,
+    is_public_authority: body.is_public_authority === true,
     active: true,
     created_by: user.id,
   }
@@ -319,6 +411,12 @@ export async function createDirectoryContact(
   const { data, error } = await dbClient.from('directory_contacts').insert(insert).select('id').single()
   if (error || !data) {
     return { ok: false as const, status: 500, error: error?.message ?? 'Insert failed' }
+  }
+
+  const routingError = await saveContactRouting(user.organization_id, data.id as string, areas as string[] | undefined, handles as string[] | undefined)
+  if (routingError) {
+    await dbClient.from('directory_contacts').delete().eq('id', data.id)
+    return { ok: false as const, status: 400, error: routingError }
   }
 
   await dbClient.from('audit_logs').insert({
@@ -369,12 +467,19 @@ export async function updateDirectoryContact(
   if ('availability_notes' in body) updates.availability_notes = clean(body.availability_notes, 500)
   if ('internal_notes' in body) updates.internal_notes = clean(body.internal_notes, 1000)
 
+  if (typeof body.is_public_authority === 'boolean') updates.is_public_authority = body.is_public_authority
+
   if (
     typeof body.verification_status === 'string' &&
     ['unverified', 'verified', 'outdated'].includes(body.verification_status)
   ) {
     updates.verification_status = body.verification_status
   }
+
+  const areas = parseAreaIds(body.territory_ids)
+  const handles = parseHandles(body.handles)
+  const bad = [areas, handles].find((x) => x && !Array.isArray(x)) as { error: string } | undefined
+  if (bad) return { ok: false as const, status: 400, error: bad.error }
 
   const { error } = await dbClient
     .from('directory_contacts')
@@ -383,6 +488,9 @@ export async function updateDirectoryContact(
     .eq('organization_id', user.organization_id)
 
   if (error) return { ok: false as const, status: 500, error: error.message }
+
+  const routingError = await saveContactRouting(user.organization_id, contactId, areas as string[] | undefined, handles as string[] | undefined)
+  if (routingError) return { ok: false as const, status: 400, error: routingError }
 
   await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,

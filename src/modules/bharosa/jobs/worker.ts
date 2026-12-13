@@ -93,7 +93,7 @@ const HANDLERS: Record<JobType, Handler> = {
   generate_resolution_plan: maybeGeneratePlan,
   send_communication: (job) => deliverCommunication(needOrg(job), need(job, 'communication_id')),
   summarize_inbound_reply: (job) => summarizeInboundReply(need(job, 'communication_id')),
-  notify_citizen: (job) => notifyCitizen(need(job, 'case_event_id')),
+  notify_citizen: (job) => notifyCitizen(need(job, 'case_event_id'), job.attempts),
   sweep_follow_ups: (job) => sweepFollowUps(needOrg(job)),
   sweep_escalations: (job) => sweepEscalations(needOrg(job)),
   refresh_directory_sources: (job) => refreshDueDirectorySources(job.organization_id),

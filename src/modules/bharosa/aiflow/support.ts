@@ -1,6 +1,6 @@
 import { dbQuery } from '@/lib/db.js'
 import { updateTicketStage } from '@/services/ticketService.js'
-import { HttpError, str } from '../common.js'
+import { HttpError, str, type Language } from '../common.js'
 import { recordCaseEvent } from '../cases/events.js'
 import { updateEscalationStatus } from '../cases/escalations.js'
 import { enqueueJob } from '../jobs/queue.js'
@@ -22,11 +22,11 @@ async function loadAiTicket(orgId: string, ticketId: string) {
 }
 
 /** Everything support needs to take over: the full conversation (all roles) and the open hand-overs. */
-export async function getThreadForSupport(staff: Staff, ticketId: string) {
+export async function getThreadForSupport(staff: Staff, ticketId: string, lang?: Language) {
   const t = await loadAiTicket(staff.organization_id, ticketId)
   const [msgs, escs] = await Promise.all([
     dbQuery(
-      `SELECT * FROM (SELECT id, role, bot, body, language, attachments_json AS attachments, created_at
+      `SELECT * FROM (SELECT id, role, bot, body, body_i18n, language, attachments_json AS attachments, created_at
          FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at DESC LIMIT 200) m ORDER BY created_at`,
       [t.id],
     ),
@@ -36,7 +36,9 @@ export async function getThreadForSupport(staff: Staff, ticketId: string) {
       [t.id],
     ),
   ])
-  return { ticket_id: t.id, ticket_number: t.ticket_number, stage: t.stage, messages: msgs.rows, escalations: escs.rows }
+  // body_i18n only feeds the language pick; it is not part of the response.
+  const messages = msgs.rows.map(({ body_i18n, ...m }: Record<string, any>) => (lang && body_i18n?.[lang] ? { ...m, body: body_i18n[lang], language: lang } : m))
+  return { ticket_id: t.id, ticket_number: t.ticket_number, stage: t.stage, messages, escalations: escs.rows }
 }
 
 /** Support answers the citizen in the same thread. The AI stays out while a hand-over is open. */

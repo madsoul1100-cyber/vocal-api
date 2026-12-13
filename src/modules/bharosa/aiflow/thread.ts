@@ -50,21 +50,21 @@ async function loadOwnAiTicket(citizen: CitizenRow, ticketId: string): Promise<O
   return t
 }
 
-export async function getThread(citizen: CitizenRow, ticketId: string) {
+export async function getThread(citizen: CitizenRow, ticketId: string, lang?: 'en' | 'te') {
   const t = await loadOwnAiTicket(citizen, ticketId)
-  const msgs = await dbQuery<{ id: string; role: string; bot: string | null; body: string; language: string | null; attachments_json: unknown; created_at: string }>(
-    `SELECT * FROM (SELECT id, role, bot, body, language, attachments_json, created_at FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at DESC LIMIT 200) m ORDER BY created_at`,
+  const msgs = await dbQuery<{ id: string; role: string; bot: string | null; body: string; language: string | null; attachments_json: unknown; created_at: string; body_i18n: Record<string, string> | null }>(
+    `SELECT * FROM (SELECT id, role, bot, body, body_i18n, language, attachments_json, created_at FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at DESC LIMIT 200) m ORDER BY created_at`,
     [t.id],
   )
   const last = msgs.rows[msgs.rows.length - 1]
-  const subtasks = await listSubtasks(t.id)
+  const subtasks = await listSubtasks(t.id, lang)
   return {
     ticket_id: t.id,
     subtasks,
     progress: progressOf(subtasks),
     // True while the AI is asking "is this resolved?"; answer with POST /cases/:id/resolution.
     resolution_pending: t.stage !== 'closed' && (await resolutionPending(t.id)),
-    messages: msgs.rows.map((m) => ({ id: m.id, role: m.role, bot: m.bot, body: m.body, language: m.language, attachments: m.attachments_json, created_at: m.created_at })),
+    messages: msgs.rows.map((m) => ({ id: m.id, role: m.role, bot: m.bot, body: (lang && m.body_i18n?.[lang]) || m.body, language: lang && m.body_i18n?.[lang] ? lang : m.language, attachments: m.attachments_json, created_at: m.created_at })),
     // True while the AI is waiting for the citizen to answer.
     awaiting_citizen: t.stage !== 'closed' && !!last && last.role !== 'citizen',
     closed: t.stage === 'closed',
@@ -148,33 +148,6 @@ export async function completeThreadEvidence(citizen: CitizenRow, ticketId: stri
 
 const THANKS = { en: 'Glad it is resolved. Thank you for using Bharosa.', te: 'సమస్య పరిష్కారమైనందుకు సంతోషం. భరోసా ఉపయోగించినందుకు ధన్యవాదాలు.' } as const
 const STILL_OPEN = { en: 'This is still not resolved.', te: 'ఇది ఇంకా పరిష్కారం కాలేదు.' } as const
-
-/** The citizen ticks a subtask done, skipped or open again. When none are left open, the AI asks if the problem is resolved. */
-export const setSubtaskStatus = (citizen: CitizenRow, ticketId: string, taskId: string, body: Record<string, unknown>) =>
-  withActionLock(ticketId, () => setSubtaskStatusLocked(citizen, ticketId, taskId, body))
-
-async function setSubtaskStatusLocked(citizen: CitizenRow, ticketId: string, taskId: string, body: Record<string, unknown>) {
-  const t = await loadOwnAiTicket(citizen, ticketId)
-  if (t.stage === 'closed') throw new HttpError(409, 'Case is closed', 'CASE_CLOSED')
-  const wanted = { done: 'closed', skipped: 'cancelled', open: 'in_progress' }[String(body.status)]
-  if (!wanted) throw new HttpError(400, 'status must be done | skipped | open')
-  if (!uuid(taskId)) throw new HttpError(400, 'Invalid subtask id')
-  const upd = await dbQuery(
-    `UPDATE tasks SET status = $3, closed_at = CASE WHEN $3 = 'closed' THEN now() ELSE NULL END, updated_at = now()
-     WHERE id = $1 AND created_by_agent = 'planner' AND id IN (SELECT task_id FROM task_tickets WHERE ticket_id = $2)`,
-    [taskId, t.id, wanted],
-  )
-  if (!upd.rowCount) throw new HttpError(404, 'Subtask not found')
-  const subtasks = await listSubtasks(t.id)
-  // Do not ask while a person owns the case, or while a citizen message is still waiting for its reply.
-  const last = await dbQuery<{ role: string }>(`SELECT role FROM case_ai_messages WHERE ticket_id = $1 ORDER BY created_at DESC, id DESC LIMIT 1`, [t.id])
-  const waitingOnBot = last.rows[0]?.role === 'citizen'
-  if (subtasks.length && subtasks.every((s) => s.status !== 'open') && !waitingOnBot && !(await supportOwnsCase(t.id)) && !(await resolutionPending(t.id))) {
-    const lang = t.language === 'en' ? 'en' : 'te'
-    await askResolution(t.organization_id, t.id, lang)
-  }
-  return { subtasks, progress: progressOf(subtasks) }
-}
 
 /** Answer to "is this resolved?". Yes closes the case; No gives the AI two more rounds, then a person. */
 export const answerResolution = (citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) =>

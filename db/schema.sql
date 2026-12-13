@@ -1,7 +1,7 @@
 -- =============================================================================
 -- Vocal - Full database schema (auto-generated)
--- Generated: 2026-12-12T15:36:54.244Z
--- Source: db/migrations/*.sql (32 files)
+-- Generated: 2026-12-13T10:35:14.587Z
+-- Source: db/migrations/*.sql (34 files)
 --
 -- Run this ENTIRE file in one go (pgAdmin Query Tool → Execute/▶).
 -- Do NOT run migration files one by one.
@@ -2385,3 +2385,28 @@ CREATE TABLE IF NOT EXISTS kb_chunks (
 );
 CREATE INDEX IF NOT EXISTS kb_chunks_org_idx ON kb_chunks(organization_id);
 CREATE INDEX IF NOT EXISTS kb_chunks_tsv_idx ON kb_chunks USING gin(tsv);
+
+
+-- >>> 033_ai_message_body_i18n.sql
+
+-- The plan message the AI posts to the citizen, in both languages: {"en": "...", "te": "..."}.
+-- NULL for every other message and for older plans; readers fall back to body.
+ALTER TABLE case_ai_messages ADD COLUMN IF NOT EXISTS body_i18n jsonb;
+
+
+-- >>> 034_device_tokens.sql
+
+-- Push notification device tokens (Firebase Cloud Messaging). One row per token; a token that moves to another
+-- owner (shared device, new login) is reassigned. Dead tokens are deleted when a send reports them invalid.
+CREATE TABLE IF NOT EXISTS device_tokens (
+  id              uuid PRIMARY KEY DEFAULT uuid_generate_v4(),
+  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+  owner_type      text NOT NULL CHECK (owner_type IN ('citizen', 'user')),
+  owner_id        uuid NOT NULL,
+  token           text NOT NULL UNIQUE,
+  platform        text NOT NULL CHECK (platform IN ('ios', 'android', 'web')),
+  language        text CHECK (language IN ('en', 'te')),
+  last_seen_at    timestamptz NOT NULL DEFAULT now(),
+  created_at      timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS device_tokens_owner_idx ON device_tokens(owner_type, owner_id);

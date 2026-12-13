@@ -8,9 +8,9 @@ import { budgetExceeded } from './budget.js'
 import { sendSupportAlert } from './alerts.js'
 import { runReviewerBot, runSafetyBot, type CaseContext } from './bots.js'
 import { runTrackerBot } from './tracker.js'
-import { listSubtasks, resolutionPending } from './subtasks.js'
+import { applyStepUpdates, listSubtasks, resolutionPending } from './subtasks.js'
 import { HANDOVER_SQL } from './locks.js'
-import { hasPlan, renderPlanMessage, runAdvisorBot, runPlannerBot, saveSubtasks } from './planning.js'
+import { hasPlan, renderPlanI18n, renderPlanMessage, runAdvisorBot, runPlannerBot, saveSubtasks } from './planning.js'
 
 type Lang = 'te' | 'en'
 
@@ -39,11 +39,13 @@ export async function postFlowMessage(a: {
   language?: string | null
   attachments?: unknown[]
   aiRunId?: string | null
+  /** The same text per language ({en, te}); readers pick by the citizen's language and fall back to body. */
+  bodyI18n?: Record<string, string>
 }): Promise<string> {
   const res = await dbQuery<{ id: string }>(
-    `INSERT INTO case_ai_messages (organization_id, ticket_id, role, bot, body, language, attachments_json, ai_run_id)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
-    [a.orgId, a.ticketId, a.role, a.bot ?? null, a.body, a.language ?? null, JSON.stringify(a.attachments ?? []), a.aiRunId ?? null],
+    `INSERT INTO case_ai_messages (organization_id, ticket_id, role, bot, body, language, attachments_json, ai_run_id, body_i18n)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+    [a.orgId, a.ticketId, a.role, a.bot ?? null, a.body, a.language ?? null, JSON.stringify(a.attachments ?? []), a.aiRunId ?? null, a.bodyI18n ? JSON.stringify(a.bodyI18n) : null],
   )
   return res.rows[0].id
 }
@@ -129,6 +131,11 @@ async function handToSupport(a: {
   await setStage(a.ticketId, stage, sub, `AI flow: ${a.reason}`)
 }
 
+const OFF_TOPIC = {
+  en: 'I can only help with this complaint. Please tell me about your case, or about the steps above.',
+  te: 'నేను ఈ ఫిర్యాదుకు సంబంధించిన విషయాల్లో మాత్రమే సహాయం చేయగలను. దయచేసి మీ కేసు గురించి లేదా పై దశల గురించి చెప్పండి.',
+} as const
+
 const ASK = {
   en: 'All the steps are marked done. Is your problem resolved?',
   te: 'అన్ని దశలు పూర్తయినట్లు గుర్తించబడ్డాయి. మీ సమస్య పరిష్కారమైందా?',
@@ -156,8 +163,8 @@ async function planCase(orgId: string, ticketId: string, lang: Lang, ctx: CaseCo
   }
   const advice = await retry(() => runAdvisorBot(ctx, plan.data.subtasks))
   const adv = advice.ok ? advice.data : null
-  await saveSubtasks(orgId, ticketId, plan.data, adv)
-  await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'planner', body: renderPlanMessage(lang, plan.data, adv), language: lang, aiRunId: plan.runId })
+  await saveSubtasks(orgId, ticketId, plan.data, adv, { lang })
+  await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'planner', body: renderPlanMessage(lang, plan.data, adv), bodyI18n: renderPlanI18n(lang, plan.data, adv), language: lang, aiRunId: plan.runId })
 }
 
 /**
@@ -179,8 +186,8 @@ async function replanAfterDecline(orgId: string, ticketId: string, lang: Lang, c
   if (!plan.ok) return false
   const advice = await retry(() => runAdvisorBot(ctx, plan.data.subtasks))
   const adv = advice.ok ? advice.data : null
-  await saveSubtasks(orgId, ticketId, plan.data, adv, { append: true })
-  await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'planner', body: renderPlanMessage(lang, plan.data, adv, true), language: lang, aiRunId: plan.runId })
+  await saveSubtasks(orgId, ticketId, plan.data, adv, { append: true, lang })
+  await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'planner', body: renderPlanMessage(lang, plan.data, adv, true), bodyI18n: renderPlanI18n(lang, plan.data, adv, true), language: lang, aiRunId: plan.runId })
   return true
 }
 
@@ -272,6 +279,12 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
       await handToSupport({ orgId, ticketId, lang, trigger: 'ai_needs_human', reason: (tracked.data.reason || 'Tracker: needs a person').slice(0, 500), message: SUPPORT_NOTIFIED[lang], bot: 'tracker', aiRunId: tracked.runId })
       return { handed_to_support: 'tracker_needs_human' }
     }
+    // Off-topic or gibberish: a fixed redirect, never the model's own answer, and no step changes.
+    if (tracked.data.off_topic) {
+      await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'tracker', body: OFF_TOPIC[lang], language: lang, aiRunId: tracked.runId })
+      return { decision: 'tracker_off_topic' }
+    }
+    const changed = await applyStepUpdates(ticketId, tracked.data.step_updates)
     await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'tracker', body: tracked.data.reply, language: lang, aiRunId: tracked.runId })
     // After a "Not yet": new steps for what is still wrong; failing that, ask again (the steps may all still be ticked).
     if (await replanAfterDecline(orgId, ticketId, lang, ctx)) return { decision: 'tracker_reply', replanned: true }
@@ -280,6 +293,8 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
       `SELECT max(created_at) FILTER (WHERE event_type = 'ai_resolution_declined') AS declined,
               max(created_at) FILTER (WHERE event_type = 'ai_resolution_asked') AS asked FROM case_events WHERE ticket_id = $1`, [ticketId])
     const { declined, asked } = ev.rows[0] ?? {}
+    // The citizen's own words finished the last open step: ask if it is resolved.
+    if (changed && subs.length && subs.every((s) => s.status !== 'open') && !(await resolutionPending(ticketId))) { await askResolution(orgId, ticketId, lang); return { decision: 'tracker_reply', steps_changed: changed } }
     if (subs.length && subs.every((s) => s.status !== 'open') && declined && (!asked || new Date(declined) > new Date(asked))) await askResolution(orgId, ticketId, lang)
     return { decision: 'tracker_reply' }
   }
@@ -290,6 +305,11 @@ async function reviewLocked(orgId: string, ticketId: string): Promise<Record<str
     return { handed_to_support: 'reviewer_failed' }
   }
   const r = review.data
+  // An unrelated reply to our questions: fixed redirect, no decision and no state change (never close the case over it).
+  if (r.off_topic && ctx.thread.some((m) => m.role === 'citizen')) {
+    await postFlowMessage({ orgId, ticketId, role: 'bot', bot: 'reviewer', body: OFF_TOPIC[lang], language: lang, aiRunId: review.runId })
+    return { decision: 'reviewer_off_topic' }
+  }
   const reply = r.reply[lang] || r.reply.en
   const questions = r.questions.map((q) => (lang === 'en' ? q.question_en : q.question_te))
   const body = [reply, ...questions.filter((q) => !reply.includes(q)).map((q) => `- ${q}`)].join('\n')

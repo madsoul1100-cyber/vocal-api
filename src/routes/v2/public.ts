@@ -61,7 +61,8 @@ import {
   rejectCommunication,
 } from '@/modules/bharosa/comms/communications.js'
 import { listPublicFeed } from '@/modules/bharosa/feed/feed.js'
-import { answerResolution, completeThreadEvidence, getThread, issueThreadEvidenceUploadUrl, postMessage, setSubtaskStatus } from '@/modules/bharosa/aiflow/thread.js'
+import { parseRegisterBody, parseUnregisterBody, registerDevice, unregisterDevice } from '@/modules/bharosa/push/devices.js'
+import { answerResolution, completeThreadEvidence, getThread, issueThreadEvidenceUploadUrl, postMessage } from '@/modules/bharosa/aiflow/thread.js'
 import { translateTexts } from '@/modules/bharosa/ai/translation.js'
 import { handleGuideTurn } from '@/modules/bharosa/guide/agent.js'
 import { sarvamConfigured, synthesizeSpeech, transcribeSpeech } from '@/modules/bharosa/guide/sarvam.js'
@@ -253,6 +254,17 @@ citizen.patch('/me', route(async (req, res) => {
   res.json({ citizen: updated ? publicCitizen(updated) : null })
 }))
 
+// Push notification devices (Firebase token of this phone)
+citizen.put('/devices', rateLimit({ windowMs: 60_000, max: 20, key: (r) => `device:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  const c = citizenFromReq(req)
+  await registerDevice({ orgId: c.organization_id, ownerType: 'citizen', ownerId: c.id, ...parseRegisterBody(req.body ?? {}) })
+  res.json({ ok: true })
+}))
+citizen.post('/devices/unregister', rateLimit({ windowMs: 60_000, max: 20, key: (r) => `device:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  await unregisterDevice({ ownerType: 'citizen', ownerId: citizenFromReq(req).id, ...parseUnregisterBody(req.body ?? {}) })
+  res.json({ ok: true })
+}))
+
 // Submissions (intake wizard)
 citizen.post('/submissions', route(async (req, res) => {
   res.status(201).json(await createSubmission(citizenFromReq(req), req.body ?? {}))
@@ -310,13 +322,10 @@ citizen.post('/cases/:id/reopen', route(async (req, res) => {
 }))
 // AI-only flow: bot <-> citizen thread (only for cases with flow = 'ai')
 citizen.get('/cases/:id/thread', route(async (req, res) => {
-  res.json(await getThread(citizenFromReq(req), uuidParam(req, 'id')))
+  res.json(await getThread(citizenFromReq(req), uuidParam(req, 'id'), citizenLang(req)))
 }))
 citizen.post('/cases/:id/messages', rateLimit({ windowMs: 60_000, max: 12, key: (r) => `aimsg:${citizenFromReq(r).id}` }), route(async (req, res) => {
   res.status(201).json(await postMessage(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
-}))
-citizen.post('/cases/:id/subtasks/:taskId', rateLimit({ windowMs: 60_000, max: 30, key: (r) => `subtask:${citizenFromReq(r).id}` }), route(async (req, res) => {
-  res.json(await setSubtaskStatus(citizenFromReq(req), uuidParam(req, 'id'), String(req.params.taskId), req.body ?? {}))
 }))
 citizen.post('/cases/:id/resolution', rateLimit({ windowMs: 60_000, max: 10, key: (r) => `resolution:${citizenFromReq(r).id}` }), route(async (req, res) => {
   res.json(await answerResolution(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))

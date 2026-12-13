@@ -2,8 +2,9 @@ import { dbQuery } from '@/lib/db.js'
 import { tenantApp } from '@/config/tenant.config.js'
 import { sendExotelSms } from '@/lib/otp/providers/exotelSmsProvider.js'
 import { getBharosaSettings } from '../settings.js'
-import { CITIZEN_STATUS_LABELS, citizenSummaryForEvent, projectCitizenStatus, type CaseEventRow } from '../cases/events.js'
+import { citizenStageLabel, citizenSummaryForEvent, projectCitizenStatus, type CaseEventRow } from '../cases/events.js'
 import { sendWhatsApp } from './whatsapp.js'
+import { buildCasePush, sendCasePush } from '../push/push.js'
 
 /** Events the citizen triggered themselves don't need a notification back. */
 const SKIP_EVENT_TYPES = new Set(['citizen_responded', 'feedback_received'])
@@ -22,15 +23,15 @@ function waTemplateSid(lang: 'en' | 'te'): string | null {
  * Job handler: push a citizen-visible case event to the citizen over WhatsApp
  * (in their language), with optional DLT SMS fallback. Respects opt-in.
  */
-export async function notifyCitizen(caseEventId: string): Promise<{ sent: boolean; reason?: string; provider?: string }> {
+export async function notifyCitizen(caseEventId: string, attempt = 1): Promise<{ sent: boolean; reason?: string; provider?: string; push?: { sent: number } | 'disabled' }> {
   const res = await dbQuery<CaseEventRow & {
     organization_id: string; ticket_id: string; ticket_number: string; stage: string; sub_status: string; outcome: string | null
-    verification_status: string | null; citizen_id: string | null; phone: string | null; whatsapp_opt_in: boolean | null
+    verification_status: string | null; flow: string | null; citizen_id: string | null; phone: string | null; whatsapp_opt_in: boolean | null
     preferred_language: string | null; ticket_language: string | null; blocked_at: string | null
   }>(
     `SELECT e.id, e.event_type, e.actor_type, e.actor_label, NULL::text AS actor_name, e.visibility, e.summary, e.language,
             e.reason, e.data_json, e.task_id, e.communication_id, e.created_at,
-            e.organization_id, e.ticket_id, t.ticket_number, t.stage, t.sub_status, t.outcome, t.verification_status,
+            e.organization_id, e.ticket_id, t.ticket_number, t.stage, t.sub_status, t.outcome, t.verification_status, t.flow,
             c.id AS citizen_id, c.phone_e164 AS phone, c.whatsapp_opt_in, c.preferred_language, t.language AS ticket_language, c.blocked_at
      FROM case_events e
      JOIN tickets t ON t.id = e.ticket_id
@@ -57,7 +58,12 @@ export async function notifyCitizen(caseEventId: string): Promise<{ sent: boolea
   const text = citizenSummaryForEvent(e, lang)
   if (!text) return { sent: false, reason: 'no_citizen_text' }
 
-  const status = CITIZEN_STATUS_LABELS[projectCitizenStatus(e)][lang]
+  // Push is independent of WhatsApp/SMS. Only the first attempt sends it, so a retry for a failed channel cannot repeat it.
+  const push = attempt === 1
+    ? await sendCasePush({ ownerType: 'citizen', ownerId: e.citizen_id, message: buildCasePush({ appName: tenantApp.name, ticketNumber: e.ticket_number, ticketId: e.ticket_id, text }) })
+    : undefined
+
+  const status = citizenStageLabel(projectCitizenStatus(e), e, lang)
   const link = caseLink(e.ticket_id)
   const header = lang === 'te' ? `${tenantApp.name} – ఫిర్యాదు ${e.ticket_number}` : `${tenantApp.name} – Complaint ${e.ticket_number}`
   const statusLine = lang === 'te' ? `స్థితి: ${status}` : `Status: ${status}`
@@ -96,7 +102,7 @@ export async function notifyCitizen(caseEventId: string): Promise<{ sent: boolea
     if (templateId && template) {
       const smsBody = template
         .replaceAll('{ref}', e.ticket_number)
-        .replaceAll('{status}', CITIZEN_STATUS_LABELS[projectCitizenStatus(e)].en)
+        .replaceAll('{status}', citizenStageLabel(projectCitizenStatus(e), e, 'en'))
         .replaceAll('{link}', link ?? '')
         .replaceAll('{app}', tenantApp.name)
       const r = await sendExotelSms({ to: e.phone, body: smsBody, dltTemplateId: templateId })
@@ -110,9 +116,9 @@ export async function notifyCitizen(caseEventId: string): Promise<{ sent: boolea
   }
 
   if (!provider) {
-    if (!waAllowed && !settings.notifications.smsFallback) return { sent: false, reason: 'no_opt_in' }
+    if (!waAllowed && !settings.notifications.smsFallback) return { sent: false, reason: 'no_opt_in', ...(push && { push }) }
     if (error) throw new Error(error)
-    return { sent: false, reason: 'no_channel_configured' }
+    return { sent: false, reason: 'no_channel_configured', ...(push && { push }) }
   }
 
   await dbQuery(
@@ -125,5 +131,5 @@ export async function notifyCitizen(caseEventId: string): Promise<{ sent: boolea
       JSON.stringify({ case_event_id: e.id, event_type: e.event_type }),
     ],
   )
-  return { sent: true, provider }
+  return { sent: true, provider, ...(push && { push }) }
 }

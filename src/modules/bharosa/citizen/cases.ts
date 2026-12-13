@@ -8,6 +8,7 @@ import { latestConsent, recordConsents, sha256 } from './auth.js'
 import {
   CITIZEN_STATUS_LABELS,
   CITIZEN_STATUS_ORDER,
+  citizenStageLabel,
   CITIZEN_SUB_STATUS_HINTS,
   citizenSummaryForEvent,
   listCaseEvents,
@@ -79,16 +80,17 @@ async function loadOwnTicket(citizen: CitizenRow, ticketId: string): Promise<Cit
 
 function statusBlock(t: CitizenTicketRow, lang: Language) {
   const status = projectCitizenStatus(t)
+  const stageLabel = (s: CitizenStatus) => citizenStageLabel(s, t, lang)
   const hint = CITIZEN_SUB_STATUS_HINTS[t.sub_status]?.[lang] ?? null
   const terminal = status === 'resolved' || status === 'cancelled'
   const currentIdx = CITIZEN_STATUS_ORDER.indexOf(status === 'on_hold' ? 'in_progress' : status)
   return {
     code: status,
-    label: CITIZEN_STATUS_LABELS[status][lang],
+    label: stageLabel(status),
     hint,
     steps: CITIZEN_STATUS_ORDER.map((s, i) => ({
       code: s,
-      label: CITIZEN_STATUS_LABELS[s][lang],
+      label: stageLabel(s),
       state: status === 'cancelled' ? (i === 0 ? 'done' : 'skipped') : i < currentIdx || (terminal && i === currentIdx) ? 'done' : i === currentIdx ? 'current' : 'upcoming',
     })),
     on_hold: status === 'on_hold',
@@ -109,10 +111,11 @@ export async function listMyCases(citizen: CitizenRow, lang: Language, limit: nu
     count: Number(res.rows[0]?.total ?? 0),
     cases: res.rows.map((t) => {
       const s = statusBlock(t, lang)
+      const titles = (t.structured_facts_json as { title?: Record<string, string> } | null)?.title
       return {
         id: t.id,
         ticket_number: t.ticket_number,
-        title: t.title,
+        title: titles?.[lang] ?? t.title,
         category: t.category_name,
         area: t.area_name,
         status: { code: s.code, label: s.label, hint: s.hint },
@@ -407,9 +410,9 @@ export async function updateCaseConsents(citizen: CitizenRow, ticketId: string, 
  * What a tracking page may show about an AI-flow case: how far the plan is and whether a person has taken over.
  * Step titles only on the private token link; the public status page gets the counts only.
  */
-async function aiTrackingView(ticketId: string, withTitles: boolean) {
+async function aiTrackingView(ticketId: string, withTitles: boolean, lang: Language) {
   const [subtasks, support] = await Promise.all([
-    listSubtasks(ticketId),
+    listSubtasks(ticketId, lang),
     dbQuery(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND ${HANDOVER_SQL} AND status IN ('open','acknowledged') LIMIT 1`, [ticketId]),
   ])
   return {
@@ -439,7 +442,7 @@ export async function trackByToken(orgId: string, token: string, lang: Language)
     updated_at: t.updated_at,
     status: statusBlock(t, lang),
     timeline: citizenTimeline(events, lang).map(({ id, type, text, at }) => ({ id, type, text, at })),
-    ...(t.flow === 'ai' ? await aiTrackingView(t.id, true) : {}),
+    ...(t.flow === 'ai' ? await aiTrackingView(t.id, true, lang) : {}),
   }
 }
 
@@ -476,7 +479,7 @@ export async function publicStatusByNumber(orgId: string, ticketNumber: string, 
     authority_contacted: sentToAuthority.rows[0].c > 0,
     authority_messages_sent: sentToAuthority.rows[0].c,
     authority_replied: replied.rows[0].c > 0,
-    ...(t.flow === 'ai' ? await aiTrackingView(t.id, false) : {}),
+    ...(t.flow === 'ai' ? await aiTrackingView(t.id, false, lang) : {}),
   }
 }
 

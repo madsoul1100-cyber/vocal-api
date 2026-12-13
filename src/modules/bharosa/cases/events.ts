@@ -96,6 +96,18 @@ export const CITIZEN_STATUS_LABELS: Record<CitizenStatus, { en: string; te: stri
 const RESOLVED_SUB_STATUSES = new Set(['resolved_by_organization', 'resolved_by_external_party', 'closed_with_advice_only'])
 const RESOLVED_OUTCOMES = new Set(['resolved_by_org', 'resolved_external', 'closed_with_advice'])
 
+const VERIFIED_LABEL = { en: 'Verified', te: 'ధృవీకరించబడింది' } as const
+
+/** Verification stage label: "Verified" once a person has verified the case and work has not started. AI cases are verified at lodge, so they keep "Being verified" until the AI accepts them. */
+export function verificationLabel(t: { verification_status?: string | null; flow?: string | null }, lang: 'en' | 'te') {
+  return t.verification_status === 'verified' && t.flow !== 'ai' ? VERIFIED_LABEL[lang] : CITIZEN_STATUS_LABELS.in_verification[lang]
+}
+
+/** Label of one citizen status, the one the app, push, WhatsApp and SMS all show. */
+export function citizenStageLabel(s: CitizenStatus, t: { verification_status?: string | null; flow?: string | null }, lang: 'en' | 'te') {
+  return s === 'in_verification' ? verificationLabel(t, lang) : CITIZEN_STATUS_LABELS[s][lang]
+}
+
 export function projectCitizenStatus(t: {
   stage: string
   sub_status: string
