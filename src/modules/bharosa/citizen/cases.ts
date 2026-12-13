@@ -1,3 +1,4 @@
+import { CITIZEN_TONES, SOCIAL_PLATFORMS, type CitizenTone } from '../ai/contentAgent.js'
 import { getBharosaSettings } from '../settings.js'
 import { dbQuery } from '@/lib/db.js'
 import { updateTicketStage } from '@/services/ticketService.js'
@@ -199,6 +200,11 @@ export async function getMyCase(citizen: CitizenRow, ticketId: string, lang: Lan
   }
 }
 
+/** Only the neutral tones are open to citizens; anything else (including campaign tones) falls back to neutral. */
+export function citizenTone(v: unknown): CitizenTone {
+  return CITIZEN_TONES.find((t) => t === v) ?? 'neutral'
+}
+
 function canRequestAuthorityEmail(t: CitizenTicketRow, comms: Awaited<ReturnType<typeof listCommunicationsForTicket>>): boolean {
   if (t.stage === 'closed' || t.verification_status === 'failed') return false
   return !comms.some(
@@ -269,12 +275,14 @@ export async function requestAuthorityEmail(citizen: CitizenRow, ticketId: strin
     deliveryMode: body.delivery_mode === 'self' ? 'self' : 'platform',
     createdByCitizenId: citizen.id,
     instructions: str(body.note, 500),
+    instructionsFromCitizen: true,
+    tone: citizenTone(body.tone),
   })
   return citizenView(draft)
 }
 
 /** Citizen asks for a short public post about the case. We only write the text; they post it themselves. */
-export async function requestSocialPost(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) {
+export async function requestSocialPost(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>, ip = '') {
   const t = await loadOwnTicket(citizen, ticketId)
   if (t.stage === 'closed') throw new HttpError(409, 'Case is closed', 'CASE_CLOSED')
   const comms = await listCommunicationsForTicket(t.organization_id, t.id)
@@ -287,9 +295,17 @@ export async function requestSocialPost(citizen: CitizenRow, ticketId: string, b
     throw new HttpError(429, 'You have asked for enough posts today. Try again tomorrow.', 'POST_LIMIT')
   }
   const language: Language = body.language === 'en' ? 'en' : body.language === 'te' ? 'te' : t.language === 'en' ? 'en' : 'te'
+  const platform = SOCIAL_PLATFORMS.find((p) => p === body.platform) ?? 'x'
+  const tone = citizenTone(body.tone)
+  if (body.share_name === true || body.share_name === false) {
+    await recordConsents({
+      orgId: t.organization_id, citizenId: citizen.id, ticketId: t.id,
+      consents: [{ type: 'share_with_authority', granted: body.share_name === true }], language: t.language, channel: 'web', ip,
+    })
+  }
   const draft = await createDraftCommunication({
     orgId: t.organization_id, ticketId: t.id, format: 'social_post', recipients: [], language,
-    approvalBy: 'citizen', createdByCitizenId: citizen.id, instructions: str(body.note, 300),
+    approvalBy: 'citizen', createdByCitizenId: citizen.id, instructions: str(body.note, 300), instructionsFromCitizen: true, platform, tone,
   })
   return citizenView(draft)
 }

@@ -1,3 +1,4 @@
+import { isInsideTelangana } from '@/lib/serviceArea.js'
 import crypto from 'node:crypto'
 import { dbQuery, getPool } from '@/lib/db.js'
 import { createTicket } from '@/services/ticketService.js'
@@ -105,6 +106,13 @@ export async function getSubmissionForCitizen(citizen: CitizenRow, id: string) {
   return { ...sub, evidence: await listEvidence(id) }
 }
 
+/** Bharosa serves Telangana only: a GPS point outside it is refused before anything is saved. */
+function assertInServiceArea(l: { latitude?: number | null; longitude?: number | null }) {
+  if (typeof l.latitude === 'number' && typeof l.longitude === 'number' && !isInsideTelangana(l.latitude, l.longitude)) {
+    throw new HttpError(422, 'This location is outside Telangana. Bharosa works only for issues in Telangana.', 'OUTSIDE_SERVICE_AREA')
+  }
+}
+
 export async function createSubmission(citizen: CitizenRow, body: Record<string, unknown>) {
   const description = str(body.description, 8000)
   if (!description || description.length < 10) {
@@ -112,6 +120,7 @@ export async function createSubmission(citizen: CitizenRow, body: Record<string,
   }
   const language = body.language === 'en' ? 'en' : body.language === 'te' ? 'te' : citizen.preferred_language
   const issue = parseLocation(body.issue_location)
+  assertInServiceArea(issue)
   const reporter = parseLocation(body.reporter_location)
   const idem = str(body.idempotency_key, 100)
 
@@ -164,6 +173,7 @@ async function patchSubmission(sub: SubmissionRow, body: Record<string, unknown>
   if (body.language !== undefined) set('language', body.language === 'en' ? 'en' : 'te')
   if (body.issue_location !== undefined) {
     const l = parseLocation(body.issue_location)
+    assertInServiceArea(l)
     set('issue_location_text', l.text ?? null)
     set('issue_latitude', l.latitude ?? null)
     set('issue_longitude', l.longitude ?? null)

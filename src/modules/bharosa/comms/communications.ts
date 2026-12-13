@@ -7,7 +7,7 @@ import { recordCaseEvent } from '../cases/events.js'
 import { createEscalation } from '../cases/escalations.js'
 import { enqueueJob } from '../jobs/queue.js'
 import { getBharosaSettings } from '../settings.js'
-import { runContentAgent, type ContentFormat } from '../ai/contentAgent.js'
+import { PLATFORM_LIMIT, runContentAgent, type CitizenTone, type ContentFormat, type SocialPlatform } from '../ai/contentAgent.js'
 import { replyToForThread, sendEmail } from './emailProvider.js'
 import { sendWhatsApp } from './whatsapp.js'
 import { communicationTexts, moderateDraft, type ModerationResult } from './moderation.js'
@@ -171,7 +171,11 @@ export async function createDraftCommunication(args: {
   followUpOf?: CommunicationRow | null
   escalationLevel?: number
   instructions?: string | null
+  instructionsFromCitizen?: boolean
   priorThread?: string | null
+  /** Social posts only: where the citizen will post it (default X). */
+  platform?: SocialPlatform
+  tone?: CitizenTone
 }): Promise<CommunicationRow> {
   const channel = FORMAT_TO_CHANNEL[args.format]
   if (channel === 'email' && !args.recipients.some((r) => r.email)) {
@@ -190,10 +194,15 @@ export async function createDraftCommunication(args: {
     priorThread: args.priorThread,
     followUpNumber,
     instructions: args.instructions,
+    instructionsFromCitizen: args.instructionsFromCitizen,
+    platform: args.platform,
+    tone: args.tone,
   })
+  const platform: SocialPlatform = args.platform ?? 'x'
   if (args.format === 'social_post') {
-    // X allows 280 characters; keep every language version inside that.
-    for (const v of Object.values(content.versions)) if (v.body.length > 280) v.body = `${v.body.slice(0, 279).trimEnd()}…`
+    // Keep every language version inside the platform's limit (X allows 280 characters).
+    const limit = PLATFORM_LIMIT[platform]
+    for (const v of Object.values(content.versions)) if (v.body.length > limit) v.body = `${v.body.slice(0, limit - 1).trimEnd()}…`
   }
   const primary = content.versions[args.language]
   const threadKey = args.followUpOf?.thread_key ?? (channel === 'email' ? newThreadKey() : null)
@@ -210,7 +219,7 @@ export async function createDraftCommunication(args: {
       threadKey, args.followUpOf?.id ?? null, args.followUpOf ? followUpNumber : 0,
       args.escalationLevel ?? args.followUpOf?.escalation_level ?? 1, runId,
       args.createdByUserId ?? null, args.createdByCitizenId ?? null,
-      JSON.stringify({ format: args.format, ai_fallback: fallback, warnings: content.warnings }),
+      JSON.stringify({ format: args.format, ai_fallback: fallback, warnings: content.warnings, ...(args.format === 'social_post' ? { platform } : {}), ...(args.tone ? { tone: args.tone } : {}) }),
       // A citizen's social post is never sent by us: they post it from their own account.
       channel === 'social_post' && args.approvalBy === 'citizen' ? 'self' : (args.deliveryMode ?? 'platform'),
     ],
@@ -769,6 +778,8 @@ export function citizenView(c: CommunicationRow) {
         : [],
     reply_summary: c.direction === 'inbound' ? (c.summary_json as { citizen_summary?: unknown } | null)?.citizen_summary ?? null : null,
     delivery_mode: c.delivery_mode,
+    platform: (c.summary_json as { platform?: string } | null)?.platform ?? null,
+    tone: (c.summary_json as { tone?: string } | null)?.tone ?? null,
     handoff: selfHandoff(c),
     sent_at: c.sent_at,
     delivered_at: c.delivered_at,
@@ -776,13 +787,22 @@ export function citizenView(c: CommunicationRow) {
   }
 }
 
+/** Share link per platform. Only X and WhatsApp take ready text in a link; for Facebook and Instagram the app copies the text and opens the site. */
+export function socialHandoff(platform: SocialPlatform, text: string) {
+  const q = encodeURIComponent(text)
+  switch (platform) {
+    case 'x': return { kind: 'social_post', platform, text, share_url: `https://x.com/intent/post?text=${q}`, open_url: null }
+    case 'whatsapp': return { kind: 'social_post', platform, text, share_url: `https://wa.me/?text=${q}`, open_url: null }
+    case 'facebook': return { kind: 'social_post', platform, text, share_url: null, open_url: 'https://www.facebook.com/' }
+    case 'instagram': return { kind: 'social_post', platform, text, share_url: null, open_url: 'https://www.instagram.com/' }
+  }
+}
+
 /** What the citizen needs to send a self-delivery message: recipients, text, and a mailto / share link. */
 function selfHandoff(c: CommunicationRow) {
   if (c.delivery_mode !== 'self' || c.direction !== 'outbound' || !['approved', 'sent'].includes(c.status)) return null
   const body = c.body ?? ''
-  if (c.channel === 'social_post') {
-    return { kind: 'social_post', text: body, share_url: `https://x.com/intent/post?text=${encodeURIComponent(body)}` }
-  }
+  if (c.channel === 'social_post') return socialHandoff((c.summary_json as { platform?: SocialPlatform } | null)?.platform ?? 'x', body)
   const to = c.recipients_json.filter((r) => r.kind === 'to' && r.email).map((r) => r.email!)
   const cc = c.recipients_json.filter((r) => r.kind === 'cc' && r.email).map((r) => r.email!)
   const subject = c.subject ?? ''

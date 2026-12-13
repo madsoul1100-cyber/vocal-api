@@ -64,6 +64,8 @@ import { listPublicFeed } from '@/modules/bharosa/feed/feed.js'
 import { parseRegisterBody, parseUnregisterBody, registerDevice, unregisterDevice } from '@/modules/bharosa/push/devices.js'
 import { answerResolution, completeThreadEvidence, getThread, issueThreadEvidenceUploadUrl, postMessage } from '@/modules/bharosa/aiflow/thread.js'
 import { translateTexts } from '@/modules/bharosa/ai/translation.js'
+import { isInsideTelangana } from '@/lib/serviceArea.js'
+import { reverseGeocode } from '@/lib/reverseGeocode.js'
 import { handleGuideTurn } from '@/modules/bharosa/guide/agent.js'
 import { sarvamConfigured, synthesizeSpeech, transcribeSpeech } from '@/modules/bharosa/guide/sarvam.js'
 import { listGuideMessages, loadGuideSession } from '@/modules/bharosa/guide/store.js'
@@ -236,6 +238,15 @@ function publicCitizen(c: ReturnType<typeof citizenFromReq>) {
 const citizen = Router()
 citizen.use(requireCitizen)
 
+citizen.get('/geocode/reverse', rateLimit({ windowMs: 60_000, max: 10, key: (r) => `geo:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  const lat = Number(req.query.lat)
+  const lng = Number(req.query.lng)
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    throw new HttpError(400, 'lat and lng are required', 'LOCATION_INVALID')
+  }
+  const inside = isInsideTelangana(lat, lng)
+  res.json({ in_service_area: inside, address: inside ? await reverseGeocode(lat, lng, req.query.lang === 'te' ? 'te' : 'en') : null })
+}))
 citizen.get('/me', route(async (req, res) => {
   res.json({ citizen: publicCitizen(citizenFromReq(req)) })
 }))
@@ -341,7 +352,7 @@ citizen.put('/cases/:id/consents', route(async (req, res) => {
 }))
 
 citizen.post('/cases/:id/social-post', rateLimit({ windowMs: 60_000, max: 5, key: (r) => `post:${citizenFromReq(r).id}` }), route(async (req, res) => {
-  res.status(201).json(await requestSocialPost(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
+  res.status(201).json(await requestSocialPost(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}, clientIp(req)))
 }))
 
 // Citizen-approved authority emails
