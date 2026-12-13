@@ -62,6 +62,9 @@ All errors are JSON:
 ### Pagination
 List endpoints take `?page=1&limit=25` (max 100) and return `page`, `limit`, and usually `count`.
 
+### Location
+`GET /v2/public/geocode/reverse?lat&lng&lang` → `{ in_service_area, address }`. Address from OpenStreetMap Nominatim (~1 req/s policy; 10/min per citizen; `400 LOCATION_INVALID`). A paid geocoder is advisable for heavy production use. A GPS `issue_location` outside Telangana returns `422 OUTSIDE_SERVICE_AREA` on submission create and patch.
+
 ### Citizen status (what citizens see)
 The backend maps internal ticket stages to six citizen statuses (from the flow):
 
@@ -73,6 +76,8 @@ The backend maps internal ticket stages to six citizen statuses (from the flow):
 | `on_hold` | On hold | నిలిపివేయబడింది |
 | `resolved` | Resolved | పరిష్కరించబడింది |
 | `cancelled` | Closed without resolution | పరిష్కారం లేకుండా మూసివేయబడింది |
+
+`on_hold` cases with sub-status `suspected_fake_spam_review` or `support_required_from_specialist` project to `in_verification` with the hint "Our support team is checking your complaint."
 
 Every case response includes a `status` block ready for a stepper:
 ```json
@@ -268,7 +273,7 @@ This is the "email the authorities directly" feature from the flow. The AI draft
    Show as selectable cards (max 3). If `uncertain`, show `message` and a "Let the team decide" option, which just skips this step.
 2. **Generate draft** → `POST /v2/public/cases/:id/authority-email`
    `{ "contact_ids": ["…"], "share_name": true, "language": "te", "note": "optional extra instruction to the AI" }`
-   → communication (below). Errors: `NO_RECIPIENT`, `ALREADY_DRAFTED` (409), max 5/min.
+   → communication (below). Optional `tone`: informative, urgent, formal, empathetic or neutral (other values fall back to neutral). Errors: `NO_RECIPIENT`, `ALREADY_DRAFTED` (409), max 5/min.
 3. **Review screen** shows `subject`, `body`, and recipients:
    - **Language switch:** `translations` holds both versions, `{ "en": { "subject", "body" }, "te": { … } }`. Switching shows the other version instantly.
    - **Edit:** `PATCH /v2/public/communications/:id { "subject?", "body?", "language?" }`. This returns a **new version with a new id**, so always use the returned id afterwards.
