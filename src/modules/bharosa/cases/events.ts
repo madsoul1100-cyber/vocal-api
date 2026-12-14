@@ -96,6 +96,21 @@ export const CITIZEN_STATUS_LABELS: Record<CitizenStatus, { en: string; te: stri
 const RESOLVED_SUB_STATUSES = new Set(['resolved_by_organization', 'resolved_by_external_party', 'closed_with_advice_only'])
 const RESOLVED_OUTCOMES = new Set(['resolved_by_org', 'resolved_external', 'closed_with_advice'])
 
+const VERIFIED_LABEL = { en: 'Verified', te: 'ధృవీకరించబడింది' } as const
+
+/** Verification stage label: "Verified" once a person has verified the case and work has not started. AI cases are verified at lodge, so they keep "Being verified" until the AI accepts them. */
+export function verificationLabel(t: { verification_status?: string | null; flow?: string | null }, lang: 'en' | 'te') {
+  return t.verification_status === 'verified' && t.flow !== 'ai' ? VERIFIED_LABEL[lang] : CITIZEN_STATUS_LABELS.in_verification[lang]
+}
+
+/** Label of one citizen status, the one the app, push, WhatsApp and SMS all show. */
+export function citizenStageLabel(s: CitizenStatus, t: { verification_status?: string | null; flow?: string | null }, lang: 'en' | 'te') {
+  return s === 'in_verification' ? verificationLabel(t, lang) : CITIZEN_STATUS_LABELS[s][lang]
+}
+
+/** On-hold sub-statuses where the AI handed the case to support and a person decides. */
+const SUPPORT_REVIEW_SUB_STATUSES = new Set(['suspected_fake_spam_review', 'support_required_from_specialist'])
+
 export function projectCitizenStatus(t: {
   stage: string
   sub_status: string
@@ -108,6 +123,8 @@ export function projectCitizenStatus(t: {
       : 'cancelled'
   }
   if (t.stage === 'on_hold') {
+    // Waiting for a person on our team to check it: the citizen still sees "Being verified", not "On hold".
+    if (SUPPORT_REVIEW_SUB_STATUSES.has(t.sub_status)) return 'in_verification'
     return t.sub_status === 'pending_closure_approval' ? 'in_progress' : 'on_hold'
   }
   if (t.stage === 'in_progress') return 'in_progress'
@@ -127,6 +144,8 @@ export const CITIZEN_SUB_STATUS_HINTS: Record<string, { en: string; te: string }
   awaiting_citizen_response: { en: 'Waiting for your reply.', te: 'మీ స్పందన కోసం వేచి ఉన్నాం.' },
   awaiting_documents_evidence: { en: 'Please share the requested documents or photos.', te: 'అడిగిన పత్రాలు లేదా ఫోటోలు పంపండి.' },
   outside_jurisdiction_review: { en: 'We are checking which office is responsible.', te: 'ఏ కార్యాలయం బాధ్యత వహిస్తుందో పరిశీలిస్తున్నాం.' },
+  suspected_fake_spam_review: { en: 'Our support team is checking your complaint.', te: 'మా సపోర్ట్ బృందం మీ ఫిర్యాదును పరిశీలిస్తోంది.' },
+  support_required_from_specialist: { en: 'Our support team is checking your complaint.', te: 'మా సపోర్ట్ బృందం మీ ఫిర్యాదును పరిశీలిస్తోంది.' },
   pending_closure_approval: { en: 'Work is complete and under final review.', te: 'పని పూర్తయింది, తుది సమీక్షలో ఉంది.' },
 }
 

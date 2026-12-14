@@ -1,4 +1,5 @@
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses'
+import { buildAwsClientConfig } from '@/lib/awsClientConfig.js'
 import type { OtpEmailProvider, OtpSendPayload } from '@/lib/otp/types.js'
 
 function sesRegion(): string | null {
@@ -8,16 +9,7 @@ function sesRegion(): string | null {
 function sesClient(): SESClient | null {
   const region = sesRegion()
   if (!region) return null
-  return new SESClient({
-    region,
-    credentials:
-      process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY
-        ? {
-            accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-            secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
-          }
-        : undefined,
-  })
+  return new SESClient(buildAwsClientConfig(region))
 }
 
 function isConfigured(): boolean {

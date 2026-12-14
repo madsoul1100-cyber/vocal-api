@@ -1,5 +1,6 @@
 import { dbQuery } from '@/lib/db.js'
-import { HttpError } from '../common.js'
+import { HttpError, type Language } from '../common.js'
+import { factsText } from '../i18nText.js'
 import { recordCaseEvent } from './events.js'
 
 export type EscalationTrigger =
@@ -10,6 +11,11 @@ export type EscalationTrigger =
   | 'citizen_reopen'
   | 'manual'
   | 'task_overdue'
+  | 'ai_needs_human'
+  | 'ai_failure'
+  | 'ai_budget_cap'
+  | 'ai_likely_fake'
+  | 'ai_rounds_exhausted'
 
 /**
  * Open an escalation. `dedupeKey` keeps sweeps idempotent: at most one open
@@ -64,6 +70,8 @@ export async function listEscalations(args: {
   status?: string | null
   target?: string | null
   ticketId?: string | null
+  /** Staff language for ticket_title; undefined keeps the title as written. */
+  lang?: Language
   limit: number
   offset: number
 }) {
@@ -84,7 +92,7 @@ export async function listEscalations(args: {
   const count = await dbQuery<{ c: string }>(`SELECT COUNT(*)::text AS c FROM escalations e WHERE ${where}`, params)
   params.push(args.limit, args.offset)
   const res = await dbQuery(
-    `SELECT e.*, t.ticket_number, t.title AS ticket_title, dc.contact_name AS target_contact_name,
+    `SELECT e.*, t.ticket_number, t.title AS ticket_title, t.structured_facts_json AS ticket_facts, dc.contact_name AS target_contact_name,
             dc.organization_name AS target_contact_org, hu.full_name AS handled_by_name
      FROM escalations e
      LEFT JOIN tickets t ON t.id = e.ticket_id
@@ -95,7 +103,9 @@ export async function listEscalations(args: {
      LIMIT $${params.length - 1} OFFSET $${params.length}`,
     params,
   )
-  return { escalations: res.rows, count: Number(count.rows[0].c) }
+  // ticket_facts only feeds the language pick; it is not part of the response.
+  const escalations = res.rows.map(({ ticket_facts, ...e }: Record<string, unknown>) => ({ ...e, ticket_title: factsText(ticket_facts, 'title', args.lang, e.ticket_title as string | null) }))
+  return { escalations, count: Number(count.rows[0].c) }
 }
 
 export async function updateEscalationStatus(args: {

@@ -90,10 +90,19 @@ export function requirePostgres(_req: Request, res: Response, next: NextFunction
   next()
 }
 
+/**
+ * Caller IP. The left-most X-Forwarded-For entry is whatever the caller typed, so it is never trusted.
+ * We take the entry our own proxy appended: TRUST_PROXY_HOPS = number of proxies in front of the API
+ * (default 1, e.g. one load balancer; set 0 when the API is exposed directly).
+ */
 export function clientIp(req: Request): string {
-  const fwd = req.headers['x-forwarded-for']
-  const first = Array.isArray(fwd) ? fwd[0] : fwd?.split(',')[0]
-  return (first ?? req.socket.remoteAddress ?? '').trim()
+  const socketIp = (req.socket.remoteAddress ?? '').trim()
+  const hops = Number.parseInt(process.env.TRUST_PROXY_HOPS ?? '1', 10)
+  const raw = req.headers['x-forwarded-for']
+  const header = Array.isArray(raw) ? raw.join(',') : raw
+  if (!header || !Number.isFinite(hops) || hops <= 0) return socketIp
+  const parts = header.split(',').map((p) => p.trim()).filter(Boolean)
+  return parts[parts.length - hops] ?? socketIp
 }
 
 /**

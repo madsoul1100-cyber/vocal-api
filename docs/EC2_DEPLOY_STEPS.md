@@ -12,7 +12,7 @@ You are on the API box (`vocal-api`). Do **Phase 1 first** (API + DB). Dify / Op
 cd ~/vocal-api   # or wherever your pull landed — adjust path
 pwd
 git log -1 --oneline
-ls supabase/migrations/023_citizen_guide_memory.sql
+ls db/migrations/023_citizen_guide_memory.sql
 ```
 
 ### 2) See how the API is running today

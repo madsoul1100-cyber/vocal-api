@@ -77,3 +77,18 @@ Every automated chat also fails on: an ungrouped 1800 number, asking for OTP/Aad
 | Civil Supplies (ration cards) | 1967; 1800 425 00333 | Verified |
 | Prajavani | prajavani.cgg.gov.in | Unverified |
 | Aasara pension | no verified route or helpline | Gap |
+
+## AI-only flow test commands
+
+Run from the vocal-api root. Dummy data only.
+
+| Command | What it does | When to run |
+| ------- | ------------ | ----------- |
+| `npm run test:aiflow` | In-process AI-only flow tests on local Postgres, a fake model server and Floci S3 for evidence. Stop the :3003 API first: its job worker would claim test jobs. | After any change under `src/modules/bharosa/aiflow/` |
+| `npm run test:unit` | Unit tests for the listed modules (AWS client config, profile validation, JPEG/image metadata, comms moderation, query builder). | Before every commit |
+| `npm run test:smoke` | `scripts/smoke-routes.ts`: boots the app on a random port and calls all ~266 routes with no login. Fails on any 5xx, or on a staff route that answers without login. A 503 with a code means the feature is switched off locally. | After adding or changing routes |
+| `npm run test:e2e` | `scripts/test-api-e2e.ts`: three throwaway staff users, re-armed with a random password each run and deactivated afterwards. Covers every route per role, role gates, bot rules save/reset, and an AI case thread, reply and hand-over over HTTP. Fake model. Refuses a non-local DB or a non-Floci AWS endpoint. | Before a release or a role/policy change |
+| `npm run test:floci` | `scripts/test-floci.ts`: live-mode email through SES on Floci, then a bounce that raises the escalation. Refuses a non-local AWS endpoint. | After changes to email, SES or escalation alerts |
+| `npm run check:live-model` | `scripts/live-model-check.ts`: 14 made-up complaints through the REAL model with the starter knowledge base. Costs about $0.13. Local DB only. `LIVE_ONLY=key1,key2` runs a subset. Set `BHAROSA_MODEL` on the command line to override the model. Cleans up after itself. Not part of CI. | When changing a model, a bot prompt or the token limits |
+| `npm run walkthrough` | `scripts/local-walkthrough.ts`: one complaint through the RUNNING local API (:3003) the way the app does it, with the real model: citizen OTP login (needs `OTP_DELIVERY_MODE=console`), submission, AI structuring, confirm with AI consent, bots plan the case, citizen ticks a step and writes, staff read the thread, monitor, bot rules and dashboard endpoints. `LANG_CODE=te` for Telugu, `KEEP=1` keeps the case. Needs the API up and `flow.aiOnly` = true. Costs about 1 to 2 cents. Cleans up after itself. | After a deploy to a local or staging-like stack, or before a manual app test |
+| `npm run kb:ingest` | Loads `knowledge/*.md` into the knowledge base. Needs `OPENROUTER_API_KEY`. | After editing a knowledge document |

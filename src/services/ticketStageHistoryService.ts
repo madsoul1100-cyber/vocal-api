@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { SUB_STATUS_LABELS, STAGE_LABELS } from '@/types/database.js'
 import type { TicketStage, TicketSubStatus } from '@/types/database.js'
 
@@ -35,9 +35,9 @@ export async function listTicketStageHistory(
   ticketId: string,
   organizationId: string,
 ): Promise<TicketStageHistoryItem[] | { error: string }> {
-  const supabase = createSupabaseServiceClient()
+  const dbClient = createDbClient()
 
-  const { data: ticket, error: ticketErr } = await supabase
+  const { data: ticket, error: ticketErr } = await dbClient
     .from('tickets')
     .select('id')
     .eq('id', ticketId)
@@ -47,7 +47,7 @@ export async function listTicketStageHistory(
   if (ticketErr) return { error: ticketErr.message }
   if (!ticket) return { error: 'Ticket not found' }
 
-  const { data: rows, error } = await supabase
+  const { data: rows, error } = await dbClient
     .from('ticket_stage_history')
     .select(
       `

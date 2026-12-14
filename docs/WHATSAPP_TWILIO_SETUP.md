@@ -30,7 +30,7 @@ TWILIO_WHATSAPP_FROM=whatsapp:+14155238886
 
 # AI chat (default for WhatsApp)
 OPENROUTER_API_KEY=sk-or-...
-# OPENROUTER_MODEL=google/gemini-2.5-flash
+# OPENROUTER_MODEL=google/gemini-3.8-flash
 # WHATSAPP_INTAKE_MODE=ai
 ```
 

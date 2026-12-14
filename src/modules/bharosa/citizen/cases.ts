@@ -1,3 +1,5 @@
+import { CITIZEN_TONES, SOCIAL_PLATFORMS, type CitizenTone } from '../ai/contentAgent.js'
+import { getBharosaSettings } from '../settings.js'
 import { dbQuery } from '@/lib/db.js'
 import { updateTicketStage } from '@/services/ticketService.js'
 import { signedUrlsFor } from '@/services/attachmentService.js'
@@ -7,6 +9,7 @@ import { latestConsent, recordConsents, sha256 } from './auth.js'
 import {
   CITIZEN_STATUS_LABELS,
   CITIZEN_STATUS_ORDER,
+  citizenStageLabel,
   CITIZEN_SUB_STATUS_HINTS,
   citizenSummaryForEvent,
   listCaseEvents,
@@ -15,6 +18,11 @@ import {
   type CitizenStatus,
 } from '../cases/events.js'
 import { createEscalation } from '../cases/escalations.js'
+import { postMessage } from '../aiflow/thread.js'
+import { listSubtasks, progressOf } from '../aiflow/subtasks.js'
+import { HANDOVER_SQL } from '../aiflow/locks.js'
+import { postFlowMessage } from '../aiflow/orchestrator.js'
+import { enqueueJob } from '../jobs/queue.js'
 import { suggestAuthorities } from '../directory/routing.js'
 import {
   citizenView,
@@ -49,12 +57,13 @@ interface CitizenTicketRow {
   citizen_feedback_json: Record<string, unknown> | null
   public_status_enabled: boolean
   structured_facts_json: Record<string, unknown> | null
+  flow: string
 }
 
 const TICKET_SELECT = `t.id, t.organization_id, t.ticket_number, t.title, t.normalized_summary, t.original_issue_text, t.stage, t.sub_status,
   t.outcome, t.verification_status, t.routing_status, t.language, t.location_text, c.name AS category_name, tr.name AS area_name,
   t.severity, t.created_at, t.updated_at, t.closed_at, t.reopened_count, t.citizen_feedback_json, t.public_status_enabled,
-  t.structured_facts_json`
+  t.structured_facts_json, t.flow`
 
 const TICKET_FROM = `FROM tickets t
   LEFT JOIN issue_categories c ON c.id = t.category_id
@@ -72,16 +81,17 @@ async function loadOwnTicket(citizen: CitizenRow, ticketId: string): Promise<Cit
 
 function statusBlock(t: CitizenTicketRow, lang: Language) {
   const status = projectCitizenStatus(t)
+  const stageLabel = (s: CitizenStatus) => citizenStageLabel(s, t, lang)
   const hint = CITIZEN_SUB_STATUS_HINTS[t.sub_status]?.[lang] ?? null
   const terminal = status === 'resolved' || status === 'cancelled'
   const currentIdx = CITIZEN_STATUS_ORDER.indexOf(status === 'on_hold' ? 'in_progress' : status)
   return {
     code: status,
-    label: CITIZEN_STATUS_LABELS[status][lang],
+    label: stageLabel(status),
     hint,
     steps: CITIZEN_STATUS_ORDER.map((s, i) => ({
       code: s,
-      label: CITIZEN_STATUS_LABELS[s][lang],
+      label: stageLabel(s),
       state: status === 'cancelled' ? (i === 0 ? 'done' : 'skipped') : i < currentIdx || (terminal && i === currentIdx) ? 'done' : i === currentIdx ? 'current' : 'upcoming',
     })),
     on_hold: status === 'on_hold',
@@ -102,10 +112,11 @@ export async function listMyCases(citizen: CitizenRow, lang: Language, limit: nu
     count: Number(res.rows[0]?.total ?? 0),
     cases: res.rows.map((t) => {
       const s = statusBlock(t, lang)
+      const titles = (t.structured_facts_json as { title?: Record<string, string> } | null)?.title
       return {
         id: t.id,
         ticket_number: t.ticket_number,
-        title: t.title,
+        title: titles?.[lang] ?? t.title,
         category: t.category_name,
         area: t.area_name,
         status: { code: s.code, label: s.label, hint: s.hint },
@@ -167,10 +178,13 @@ export async function getMyCase(citizen: CitizenRow, ticketId: string, lang: Lan
     updated_at: t.updated_at,
     closed_at: t.closed_at,
     status: statusBlock(t, lang),
+    flow: t.flow, // 'ai' cases have a bot thread (GET /cases/:id/thread); 'human' cases do not
     verification_status: t.verification_status,
     routing_status: t.routing_status,
     actions: {
-      approve_communications: visibleComms.filter((c) => c.approval_by === 'citizen' && c.status === 'pending_approval').map((c) => c.id),
+      approve_communications: visibleComms
+        .filter((c) => c.approval_by === 'citizen' && c.status === 'pending_approval' && !(c.summary_json as { moderation?: { blocked?: boolean } } | null)?.moderation?.blocked)
+        .map((c) => c.id),
       can_request_authority_email: canRequestAuthorityEmail(t, visibleComms),
       respond_requested: t.sub_status === 'awaiting_citizen_response' || t.sub_status === 'awaiting_documents_evidence',
       can_give_feedback: t.stage === 'closed' && !t.citizen_feedback_json,
@@ -184,6 +198,11 @@ export async function getMyCase(citizen: CitizenRow, ticketId: string, lang: Lan
     consents: Object.fromEntries(consents.rows.map((c) => [c.consent_type, c.granted])),
     feedback: t.citizen_feedback_json,
   }
+}
+
+/** Only the neutral tones are open to citizens; anything else (including campaign tones) falls back to neutral. */
+export function citizenTone(v: unknown): CitizenTone {
+  return CITIZEN_TONES.find((t) => t === v) ?? 'neutral'
 }
 
 function canRequestAuthorityEmail(t: CitizenTicketRow, comms: Awaited<ReturnType<typeof listCommunicationsForTicket>>): boolean {
@@ -253,8 +272,40 @@ export async function requestAuthorityEmail(citizen: CitizenRow, ticketId: strin
     recipients,
     language,
     approvalBy: 'citizen',
+    deliveryMode: body.delivery_mode === 'self' ? 'self' : 'platform',
     createdByCitizenId: citizen.id,
     instructions: str(body.note, 500),
+    instructionsFromCitizen: true,
+    tone: citizenTone(body.tone),
+  })
+  return citizenView(draft)
+}
+
+/** Citizen asks for a short public post about the case. We only write the text; they post it themselves. */
+export async function requestSocialPost(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>, ip = '') {
+  const t = await loadOwnTicket(citizen, ticketId)
+  if (t.stage === 'closed') throw new HttpError(409, 'Case is closed', 'CASE_CLOSED')
+  const comms = await listCommunicationsForTicket(t.organization_id, t.id)
+  if (comms.some((c) => c.channel === 'social_post' && c.status === 'pending_approval')) {
+    throw new HttpError(409, 'You already have a post waiting for approval', 'ALREADY_DRAFTED')
+  }
+  // Each draft is a paid AI call: cap them per case per day, whatever happened to the earlier ones.
+  const dayAgo = Date.now() - 86_400_000
+  if (comms.filter((c) => c.channel === 'social_post' && new Date(c.created_at).getTime() > dayAgo).length >= 3) {
+    throw new HttpError(429, 'You have asked for enough posts today. Try again tomorrow.', 'POST_LIMIT')
+  }
+  const language: Language = body.language === 'en' ? 'en' : body.language === 'te' ? 'te' : t.language === 'en' ? 'en' : 'te'
+  const platform = SOCIAL_PLATFORMS.find((p) => p === body.platform) ?? 'x'
+  const tone = citizenTone(body.tone)
+  if (body.share_name === true || body.share_name === false) {
+    await recordConsents({
+      orgId: t.organization_id, citizenId: citizen.id, ticketId: t.id,
+      consents: [{ type: 'share_with_authority', granted: body.share_name === true }], language: t.language, channel: 'web', ip,
+    })
+  }
+  const draft = await createDraftCommunication({
+    orgId: t.organization_id, ticketId: t.id, format: 'social_post', recipients: [], language,
+    approvalBy: 'citizen', createdByCitizenId: citizen.id, instructions: str(body.note, 300), instructionsFromCitizen: true, platform, tone,
   })
   return citizenView(draft)
 }
@@ -271,6 +322,12 @@ export async function getMyCommunication(citizen: CitizenRow, commId: string) {
 /** Citizen replies to a team request (more info / documents). */
 export async function respondToCase(citizen: CitizenRow, ticketId: string, body: Record<string, unknown>) {
   const t = await loadOwnTicket(citizen, ticketId)
+  // AI-flow cases are answered in the bot thread so the reviewer sees the reply.
+  const flow = await dbQuery<{ flow: string }>(`SELECT flow FROM tickets WHERE id = $1`, [t.id])
+  if (flow.rows[0]?.flow === 'ai') {
+    await postMessage(citizen, t.id, body)
+    return { ok: true }
+  }
   const text = str(body.text, 4000)
   if (!text) throw new HttpError(400, 'text is required')
   if (t.stage === 'closed') throw new HttpError(409, 'Case is closed. Reopen it instead.')
@@ -321,15 +378,26 @@ export async function reopenCase(citizen: CitizenRow, ticketId: string, body: Re
   const reason = str(body.reason, 2000)
   if (!reason) throw new HttpError(400, 'Tell us why the issue is not resolved')
 
+  // AI-flow cases get two more rounds with the bots before a person is involved.
+  const flow = (await dbQuery<{ flow: string }>(`SELECT flow FROM tickets WHERE id = $1`, [t.id])).rows[0]?.flow
+  // Not while a support hand-over is still open: the bots skip cases that are with support, so nobody would see it.
+  const withSupport = flow === 'ai' && (await dbQuery(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND ${HANDOVER_SQL} AND status IN ('open','acknowledged') LIMIT 1`, [t.id])).rowCount
+  const aiRetry = flow === 'ai' && t.reopened_count < 2 && !withSupport
   await dbQuery(
-    `UPDATE tickets SET reopened_count = reopened_count + 1, needs_triage = true, closed_at = NULL, outcome = NULL WHERE id = $1`,
-    [t.id],
+    `UPDATE tickets SET reopened_count = reopened_count + 1, needs_triage = $2, closed_at = NULL, outcome = NULL WHERE id = $1`,
+    [t.id, !aiRetry],
   )
-  await updateTicketStage(t.id, 'to_do', 'new_awaiting_triage', null, `Reopened by citizen: ${reason}`, true)
+  await updateTicketStage(t.id, aiRetry ? 'in_progress' : 'to_do', aiRetry ? 'citizen_contacted' : 'new_awaiting_triage', null, `Reopened by citizen: ${reason}`, true)
   await recordCaseEvent({
     orgId: t.organization_id, ticketId: t.id, type: 'case_reopened', actorType: 'citizen', actorCitizenId: citizen.id,
-    visibility: 'citizen', reason, data: { reopened_count: t.reopened_count + 1 },
+    visibility: 'citizen', reason, data: { reopened_count: t.reopened_count + 1, ai_retry: aiRetry },
   })
+  if (aiRetry) {
+    const maxChars = (await getBharosaSettings(t.organization_id)).flow.maxMessageChars
+    const id = await postFlowMessage({ orgId: t.organization_id, ticketId: t.id, role: 'citizen', body: reason.slice(0, maxChars), language: t.language })
+    await enqueueJob({ type: 'ai_case_review', orgId: t.organization_id, payload: { ticket_id: t.id, message_id: id }, idempotencyKey: `ai_case_review:msg:${id}` })
+    return true
+  }
   await createEscalation({
     orgId: t.organization_id, ticketId: t.id, target: 'gro', trigger: 'citizen_reopen',
     reason: `Citizen reopened ${t.ticket_number}: ${reason}`, createdByAgent: 'citizen_reopen',
@@ -354,6 +422,23 @@ export async function updateCaseConsents(citizen: CitizenRow, ticketId: string, 
 // ---------------------------------------------------------------------------
 
 /** Tracker link from the confirmation screen: no login, no PII. */
+/**
+ * What a tracking page may show about an AI-flow case: how far the plan is and whether a person has taken over.
+ * Step titles only on the private token link; the public status page gets the counts only.
+ */
+async function aiTrackingView(ticketId: string, withTitles: boolean, lang: Language) {
+  const [subtasks, support] = await Promise.all([
+    listSubtasks(ticketId, lang),
+    dbQuery(`SELECT 1 FROM escalations WHERE ticket_id = $1 AND ${HANDOVER_SQL} AND status IN ('open','acknowledged') LIMIT 1`, [ticketId]),
+  ])
+  return {
+    flow: 'ai' as const,
+    progress: progressOf(subtasks),
+    with_support: !!support.rowCount,
+    ...(withTitles ? { plan_steps: subtasks.map((s) => ({ title: s.title, status: s.status })) } : {}),
+  }
+}
+
 export async function trackByToken(orgId: string, token: string, lang: Language) {
   if (!token || token.length < 16) throw new HttpError(404, 'Not found')
   const res = await dbQuery<CitizenTicketRow>(
@@ -373,6 +458,7 @@ export async function trackByToken(orgId: string, token: string, lang: Language)
     updated_at: t.updated_at,
     status: statusBlock(t, lang),
     timeline: citizenTimeline(events, lang).map(({ id, type, text, at }) => ({ id, type, text, at })),
+    ...(t.flow === 'ai' ? await aiTrackingView(t.id, true, lang) : {}),
   }
 }
 
@@ -409,6 +495,7 @@ export async function publicStatusByNumber(orgId: string, ticketNumber: string, 
     authority_contacted: sentToAuthority.rows[0].c > 0,
     authority_messages_sent: sentToAuthority.rows[0].c,
     authority_replied: replied.rows[0].c > 0,
+    ...(t.flow === 'ai' ? await aiTrackingView(t.id, false, lang) : {}),
   }
 }
 

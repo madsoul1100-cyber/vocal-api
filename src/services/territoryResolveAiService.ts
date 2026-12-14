@@ -7,7 +7,7 @@ import type { TerritoryCandidate } from '@/services/territoryCandidateService.js
 
 const OPENROUTER_BASE_URL = process.env.OPENROUTER_BASE_URL ?? 'https://openrouter.ai/api/v1'
 const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY ?? ''
-const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL ?? 'google/gemini-2.5-flash'
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL ?? 'google/gemini-3.8-flash'
 
 export const TERRITORY_AUTO_APPLY_CONFIDENCE = 0.55
 export const TERRITORY_AI_MIN_CONFIDENCE = 0.62

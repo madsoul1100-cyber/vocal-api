@@ -13,8 +13,8 @@ export function isPostgresMode(): boolean {
 }
 
 /** Human-readable backend for logs and /health (no secrets). */
-export function describeDatabaseBackend(): 'postgres' | 'supabase' {
-  return isPostgresMode() ? 'postgres' : 'supabase'
+export function describeDatabaseBackend(): 'postgres' | 'unconfigured' {
+  return isPostgresMode() ? 'postgres' : 'unconfigured'
 }
 
 export function getPool(): pg.Pool {

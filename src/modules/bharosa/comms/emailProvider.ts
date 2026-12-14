@@ -1,4 +1,5 @@
 import { SESClient, SendEmailCommand } from '@aws-sdk/client-ses'
+import { buildAwsClientConfig } from '@/lib/awsClientConfig.js'
 
 export interface OutboundEmail {
   to: string[]
@@ -59,13 +60,7 @@ export function intakeTarget(address: string): { slug: string | null } | null {
 
 function sesClient(): SESClient {
   const region = process.env.AWS_SES_REGION?.trim() || process.env.AWS_REGION?.trim()
-  return new SESClient({
-    region,
-    credentials:
-      process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY
-        ? { accessKeyId: process.env.AWS_ACCESS_KEY_ID, secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY }
-        : undefined,
-  })
+  return new SESClient(buildAwsClientConfig(region))
 }
 
 function escapeHtml(s: string): string {

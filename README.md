@@ -8,17 +8,23 @@ Only **`dev`** and **`main`** are long-lived; **`main` is production**. Create f
 
 ## Local development
 
+### Local stack (default for dev)
+
+Local dev uses Docker Postgres and the Floci AWS emulator (S3, SES). RDS is staging/prod only. Full details in [DATABASE.md](DATABASE.md#local-stack-default-for-dev).
+
 ```bash
 cd vocal-api
-cp .env.example .env.local
-# Fill DATABASE_URL (PostgreSQL/RDS), JWT_SECRET, ORG_ID
-# See DATABASE.md for RDS setup and migrations
-
 npm install
+npm run dev:stack:up                       # start postgres (5434) + floci (4566)
+cp env.local-stack.example .env.local      # merge if .env.local exists; keep JWT_SECRET and ORG_ID
+npm run dev:bootstrap                      # schema, seeds, S3 bucket, SES check
+npm run db:check
 npm run dev
 ```
 
-API runs at **http://localhost:3001**
+Stop the stack with `npm run dev:stack:down`.
+
+API runs at **http://localhost:3003** (local stack `PORT=3003`; see [DATABASE.md](DATABASE.md#local-stack-default-for-dev))
 
 | Version | Base path | Source |
 |---------|-----------|--------|
@@ -90,7 +96,7 @@ Response includes `pagination` and echoed `filters` (same shape as v2 directory)
 | `POST /v2/tickets/assign` | Offer to worker; body `{ ticket_id, worker_id }` (preferred for assign; `/status` with `worker_id` still supported) |
 | `POST /v2/tickets/accept` | Worker accepts current offer; body `{ ticket_id }` |
 | `POST /v2/tickets/reject` | Worker rejects offer; body `{ ticket_id, reason }` |
-| `GET /v2/tickets/:id/attachments` | Paginated `notes` + `attachments` (same `limit`/`offset` each); `preview_url` when `can_preview_media` (S3/Supabase signed URL, or `/v2/tickets/:id/attachments/:attachmentId/media` on local RDS) |
+| `GET /v2/tickets/:id/attachments` | Paginated `notes` + `attachments` (same `limit`/`offset` each); `preview_url` when `can_preview_media` (S3 signed URL) |
 | `GET /v2/tickets/:id/attachments/:attachmentId/media` | Stream attachment file (Bearer JWT). Use when `preview_url` is a `/tickets/.../media` path. |
 | `POST /v2/tickets/:id/attachments/upload-url` | **Presigned upload (step 1):** body `{ file_name, mime_type, file_size_bytes }` → `{ upload_url, storage_path, method: "PUT", headers, expires_in, storage_backend }`. Client `PUT`s the file to `upload_url`, then calls `complete`. **S3 bucket CORS required** for browser/Flutter web — see [`docs/S3_CORS_SETUP.md`](docs/S3_CORS_SETUP.md). |
 | `POST /v2/tickets/:id/attachments/complete` | **Presigned upload (step 2):** body `{ storage_path, file_name, mime_type, file_size_bytes, content?, note_type?, is_internal? }` → `{ note, attachment }` with `preview_url`. |
@@ -205,7 +211,10 @@ npm run generate:ai-suggestion -- <ticket-uuid> --force   # if a pending row alr
 |----------|-------------|
 | `GET /health` | Health check (`auth: jwt`) |
 | `POST /v2/auth/login` | Email + password → JWT (`{ token, user }`) |
-| `GET /v2/auth/me` | Current user (Bearer JWT) |
+| `GET /v2/auth/me` | Current user (Bearer JWT); includes `profile_image_url` (presigned, or `null`) |
+| `PATCH /v2/auth/me` | Self-edit `{ full_name }` only (other keys → 400); audit `staff_profile_self_updated` |
+| `POST /v2/auth/me/photo/upload-url` | Own profile photo presign `{ file_name, mime_type, file_size_bytes }` (JPEG/PNG/WebP, max 5 MB) |
+| `POST /v2/auth/me/photo/complete` | Own profile photo complete `{ storage_path }` → `{ image_url, profile_image_url }`; audit `staff_profile_photo_self_updated`; the replaced photo is deleted from storage (best-effort) |
 | `GET /v2/me` | Same as `/v2/auth/me` (compat) |
 | `GET /v2/tickets` | Ticket list |
 | `GET /v2/tickets/:id` | Ticket detail |
@@ -248,7 +257,7 @@ CORS_ORIGINS=http://localhost:8080,http://localhost:54321
 
 ## Telegram webhook (local)
 
-Use a tunnel (cloudflared / ngrok) pointing to port 3001:
+Use a tunnel (cloudflared / ngrok) pointing to port 3003 (local stack API):
 
 ```
 https://<tunnel>/webhooks/telegram
@@ -257,4 +266,10 @@ https://<tunnel>/webhooks/telegram-worker
 
 ## Pair with vocal-web
 
-Start **vocal-api** on `:3001` and **vocal-web** on `:5173`. See `../LOCAL_DEV.md`.
+Start **vocal-api** on `:3003` and **vocal-web** on `:5173`. See `../LOCAL_DEV.md`.
+
+### Orphaned profile photos
+
+Abandoned presigned uploads (PUT done, `/me/photo/complete` never called) stay in S3. Sweep them with
+`npm run sweep:profile-photos` (dry run; add `-- --apply` to delete, `-- --min-age-hours=N` to change the
+24 h in-flight guard). S3 storage only; safe to run from cron.

@@ -1,16 +1,20 @@
+import { isInsideTelangana } from '@/lib/serviceArea.js'
 import crypto from 'node:crypto'
-import { dbQuery } from '@/lib/db.js'
+import { dbQuery, getPool } from '@/lib/db.js'
 import { createTicket } from '@/services/ticketService.js'
 import {
   createTicketAttachmentUploadUrl,
   isValidTicketAttachmentStoragePath,
   verifyTicketAttachmentObject,
+  stripStoredImageMetadata,
 } from '@/services/attachmentService.js'
 import { resolveIssueCategoryId } from '@/services/ticketIntakeAi.js'
 import { tenantApp } from '@/config/tenant.config.js'
+import { InvalidImageError } from '@/lib/jpegMetadata.js'
 import { HttpError, num, str } from '../common.js'
 import { recordCaseEvent } from '../cases/events.js'
 import { enqueueJob } from '../jobs/queue.js'
+import { getBharosaSettings } from '../settings.js'
 import { runStructuringAgent, type StructuredFacts } from '../ai/structuringAgent.js'
 import { sendEmail } from '../comms/emailProvider.js'
 import { findOrCreateCitizenByPhone, loadCitizen, recordConsents, sha256, type CitizenRow } from './auth.js'
@@ -102,6 +106,13 @@ export async function getSubmissionForCitizen(citizen: CitizenRow, id: string) {
   return { ...sub, evidence: await listEvidence(id) }
 }
 
+/** Bharosa serves Telangana only: a GPS point outside it is refused before anything is saved. */
+function assertInServiceArea(l: { latitude?: number | null; longitude?: number | null }) {
+  if (typeof l.latitude === 'number' && typeof l.longitude === 'number' && !isInsideTelangana(l.latitude, l.longitude)) {
+    throw new HttpError(422, 'This location is outside Telangana. Bharosa works only for issues in Telangana.', 'OUTSIDE_SERVICE_AREA')
+  }
+}
+
 export async function createSubmission(citizen: CitizenRow, body: Record<string, unknown>) {
   const description = str(body.description, 8000)
   if (!description || description.length < 10) {
@@ -109,6 +120,7 @@ export async function createSubmission(citizen: CitizenRow, body: Record<string,
   }
   const language = body.language === 'en' ? 'en' : body.language === 'te' ? 'te' : citizen.preferred_language
   const issue = parseLocation(body.issue_location)
+  assertInServiceArea(issue)
   const reporter = parseLocation(body.reporter_location)
   const idem = str(body.idempotency_key, 100)
 
@@ -161,6 +173,7 @@ async function patchSubmission(sub: SubmissionRow, body: Record<string, unknown>
   if (body.language !== undefined) set('language', body.language === 'en' ? 'en' : 'te')
   if (body.issue_location !== undefined) {
     const l = parseLocation(body.issue_location)
+    assertInServiceArea(l)
     set('issue_location_text', l.text ?? null)
     set('issue_latitude', l.latitude ?? null)
     set('issue_longitude', l.longitude ?? null)
@@ -218,6 +231,13 @@ export async function completeEvidenceUpload(citizen: CitizenRow, id: string, bo
     throw new HttpError(400, 'Invalid storage_path')
   }
   if (!(await verifyTicketAttachmentObject(storage_path))) throw new HttpError(400, 'Upload not found in storage')
+  let storedSize: number | null = null
+  try {
+    storedSize = await stripStoredImageMetadata(storage_path, str(body.mime_type, 100))
+  } catch (err) {
+    if (err instanceof InvalidImageError) throw new HttpError(400, 'This image file is damaged or not a valid image', 'INVALID_IMAGE')
+    throw err // storage trouble: a 5xx so the app retries
+  }
   const res = await dbQuery(
     `INSERT INTO submission_evidence (submission_id, file_name, storage_path, mime_type, file_size_bytes, sha256, captured_at, latitude, longitude)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id, file_name, mime_type, file_size_bytes, created_at`,
@@ -226,7 +246,7 @@ export async function completeEvidenceUpload(citizen: CitizenRow, id: string, bo
       str(body.file_name, 200) ?? 'evidence',
       storage_path,
       str(body.mime_type, 100),
-      num(body.file_size_bytes),
+      storedSize ?? num(body.file_size_bytes),
       str(body.sha256, 64),
       str(body.captured_at, 40),
       num(body.latitude),
@@ -283,12 +303,26 @@ export async function confirmSubmission(
   body: Record<string, unknown>,
   ip: string,
 ) {
-  const sub = await loadOwnSubmission(citizen, id)
-  return convertSubmission(citizen, sub, body, ip, {
-    channel: sub.channel === 'email' ? 'email' : 'web',
-    actor: { type: 'citizen' },
-    phoneVerified: !!(citizen.phone_verified_at || citizen.email_verified_at),
-  })
+  await loadOwnSubmission(citizen, id) // 404 for someone else's submission before taking the lock
+  // One confirm at a time per submission: a double tap waits here, then re-reads the status and gets
+  // `already_confirmed` instead of creating a second ticket.
+  const lockKey = `confirm:${id}`
+  const client = await getPool().connect()
+  try {
+    await client.query(`SELECT pg_advisory_lock(hashtext($1))`, [lockKey])
+    try {
+      const sub = await loadOwnSubmission(citizen, id)
+      return await convertSubmission(citizen, sub, body, ip, {
+        channel: sub.channel === 'email' ? 'email' : 'web',
+        actor: { type: 'citizen' },
+        phoneVerified: !!(citizen.phone_verified_at || citizen.email_verified_at),
+      })
+    } finally {
+      await client.query(`SELECT pg_advisory_unlock(hashtext($1))`, [lockKey])
+    }
+  } finally {
+    client.release()
+  }
 }
 
 interface ConvertOptions {
@@ -332,6 +366,21 @@ async function convertSubmission(
     .filter(Boolean)
     .join('\n\n')
 
+  // AI-only flow: only complaints filed in the citizen app by a phone-verified citizen, and only when the org
+  // flag is on. The ticket remembers its flow; later flag changes never affect it.
+  const flowSettings = (await getBharosaSettings(citizen.organization_id)).flow
+  // The citizen must have accepted the AI disclosure (older app versions never send it and stay on the old flow).
+  const aiFlow = flowSettings.aiOnly && opts.channel === 'web' && !!citizen.phone_verified_at && consentMap.get('ai_assistant') === true
+  if (aiFlow) {
+    const today = await dbQuery<{ n: string }>(
+      `SELECT COUNT(*)::text AS n FROM tickets WHERE citizen_id = $1 AND flow = 'ai' AND created_at >= date_trunc('day', now())`,
+      [citizen.id],
+    )
+    if (Number(today.rows[0].n) >= flowSettings.maxNewCasesPerCitizenPerDay) {
+      throw new HttpError(429, 'You have reached the daily limit for new complaints. Please try again tomorrow.', 'DAILY_CASE_LIMIT')
+    }
+  }
+
   const staffUserId = opts.actor.type === 'user' ? opts.actor.userId : null
   const created = await createTicket({
     organizationId: citizen.organization_id,
@@ -362,7 +411,10 @@ async function convertSubmission(
        language = $5, issue_location_source = $6, issue_location_precision_m = $7,
        reporter_location_text = $8, reporter_latitude = $9, reporter_longitude = $10,
        reporter_location_source = $11, reporter_location_precision_m = $12,
-       verification_status = 'in_verification', structured_facts_json = $13, citizen_confirmed_at = now(),
+       verification_status = CASE WHEN $18 = 'ai' THEN 'verified' ELSE 'in_verification' END,
+       verified_at = CASE WHEN $18 = 'ai' THEN now() ELSE verified_at END,
+       needs_triage = CASE WHEN $18 = 'ai' THEN false ELSE needs_triage END, flow = $18,
+       structured_facts_json = $13, citizen_confirmed_at = now(),
        tracking_token_hash = $14, public_status_enabled = $15,
        public_use_consent_status = CASE WHEN $16 THEN 'granted' ELSE 'denied' END,
        critical_flag = critical_flag OR $17, updated_at = now()
@@ -379,6 +431,7 @@ async function convertSubmission(
       consentMap.get('public_status') === true,
       consentMap.get('media_use') === true,
       facts.severity === 'critical' || facts.safety_risk === true,
+      aiFlow ? 'ai' : 'human',
     ],
   )
 
@@ -401,7 +454,12 @@ async function convertSubmission(
     orgId: citizen.organization_id,
     citizenId: citizen.id,
     ticketId,
-    consents: consents.map((c) => ({ type: String(c.type), granted: c.granted === true, text_version: str(c.text_version, 20) ?? 'v1' })),
+    consents: consents
+      .filter((c) => String(c.type) !== 'ai_assistant' || aiFlow) // recorded only when the AI flow actually ran
+      .map((c) => ({
+        type: String(c.type), granted: c.granted === true,
+        text_version: String(c.type) === 'ai_assistant' ? 'ai-v1' : (str(c.text_version, 20) ?? 'v1'),
+      })),
     language: sub.language,
     channel: opts.channel === 'call' ? 'call_verbal' : opts.channel,
     ip,
@@ -431,12 +489,21 @@ async function convertSubmission(
     },
   })
 
-  await enqueueJob({
-    type: 'post_case_create',
-    orgId: citizen.organization_id,
-    payload: { ticket_id: ticketId, force_verification_call: !opts.phoneVerified },
-    idempotencyKey: `post_case_create:${ticketId}`,
-  })
+  if (aiFlow) {
+    await enqueueJob({
+      type: 'ai_case_review',
+      orgId: citizen.organization_id,
+      payload: { ticket_id: ticketId },
+      idempotencyKey: `ai_case_review:${ticketId}`,
+    })
+  } else {
+    await enqueueJob({
+      type: 'post_case_create',
+      orgId: citizen.organization_id,
+      payload: { ticket_id: ticketId, force_verification_call: !opts.phoneVerified },
+      idempotencyKey: `post_case_create:${ticketId}`,
+    })
+  }
 
   return {
     ticket_id: ticketId,

@@ -2,7 +2,7 @@ import { Router } from 'express'
 import multer from 'multer'
 import { requireAuth } from '@/middleware/requireAuth.js'
 import { getCurrentVocalUser } from '@/lib/auth.js'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { TICKET_UPLOAD_MULTER_MAX_BYTES } from '@/services/attachmentService.js'
 import { queryTickets } from '@/services/ticketQueries.js'
 import { acceptTicket, rejectTicket, updateTicketStatus } from '@/services/ticketActionsService.js'
@@ -34,10 +34,10 @@ router.get('/', requireAuth, async (req, res) => {
   const user = (req as typeof req & { vocalUser: Awaited<ReturnType<typeof getCurrentVocalUser>> })
     .vocalUser
 
-  const supabase = createSupabaseServiceClient()
+  const dbClient = createDbClient()
   const search = typeof req.query.search === 'string' ? sanitizeSearch(req.query.search) : undefined
 
-  const { data, error, count } = await queryTickets(supabase, user.organization_id, {
+  const { data, error, count } = await queryTickets(dbClient, user.organization_id, {
     stage: req.query.stage as any,
     severity: req.query.severity as any,
     needsTriage: req.query.needs_triage === 'true',
@@ -181,8 +181,8 @@ router.get('/:id', requireAuth, async (req, res) => {
   const user = (req as typeof req & { vocalUser: Awaited<ReturnType<typeof getCurrentVocalUser>> })
     .vocalUser
 
-  const supabase = createSupabaseServiceClient()
-  const { data, error } = await supabase
+  const dbClient = createDbClient()
+  const { data, error } = await dbClient
     .from('tickets')
     .select(`
       *,

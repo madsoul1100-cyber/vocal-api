@@ -175,7 +175,7 @@ export async function listTasks(args: {
   offset: number
 }) {
   const params: unknown[] = [args.orgId]
-  let where = 't.organization_id = $1'
+  let where = `t.organization_id = $1 AND COALESCE(t.created_by_agent, '') <> 'planner'`
   const add = (sql: string, v: unknown) => {
     params.push(v)
     where += ` AND ${sql.replace('?', `$${params.length}`)}`
@@ -206,7 +206,7 @@ export async function summaryCounts(orgId: string, user: StaffUser) {
     scope = 'AND owner_user_id = $2'
   }
   const res = await dbQuery<{ status: string; c: string }>(
-    `SELECT status, COUNT(*)::text AS c FROM tasks WHERE organization_id = $1 ${scope} GROUP BY status`,
+    `SELECT status, COUNT(*)::text AS c FROM tasks WHERE organization_id = $1 AND COALESCE(created_by_agent, '') <> 'planner' ${scope} GROUP BY status`,
     params,
   )
   return Object.fromEntries(res.rows.map((r) => [r.status, Number(r.c)]))

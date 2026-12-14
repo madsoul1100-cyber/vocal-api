@@ -14,11 +14,13 @@ import adminRouter from '@/routes/v2/admin/index.js'
 import publicRouter from '@/routes/v2/public.js'
 import bharosaRouter from '@/routes/v2/bharosa.js'
 import companionRouter from '@/routes/v2/companion.js'
+import devicesRouter from '@/routes/v2/devices.js'
 
 const router = Router()
 
 router.use('/auth', authRouter)
 router.use('/me', meRouter)
+router.use('/devices', devicesRouter)
 router.use('/tickets', ticketsRouter)
 router.use('/worker', workerRouter)
 router.use('/workers', workersRouter)

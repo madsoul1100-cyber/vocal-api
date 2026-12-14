@@ -1,5 +1,5 @@
 import type { Request } from 'express'
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 import { verifyAccessToken } from '@/services/authService.js'
 
 const USER_SELECT = '*, roles(*), organizations(name)'
@@ -21,8 +21,8 @@ export async function getCurrentVocalUser(req: Request) {
   const payload = verifyAccessToken(token)
   if (!payload?.sub) return null
 
-  const supabase = createSupabaseServiceClient()
-  const { data, error } = await supabase
+  const dbClient = createDbClient()
+  const { data, error } = await dbClient
     .from('users')
     .select(USER_SELECT)
     .eq('id', payload.sub)
@@ -31,7 +31,7 @@ export async function getCurrentVocalUser(req: Request) {
 
   if (error || !data) return null
 
-  void supabase
+  void dbClient
     .from('users')
     .update({ last_login_at: new Date().toISOString() })
     .eq('id', data.id)

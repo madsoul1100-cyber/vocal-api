@@ -47,6 +47,7 @@ import {
   publicStatusByNumber,
   reopenCase,
   requestAuthorityEmail,
+  requestSocialPost,
   respondToCase,
   submitFeedback,
   trackByToken,
@@ -56,10 +57,15 @@ import {
   approveCommunication,
   citizenView,
   editCommunication,
+  markSelfSent,
   rejectCommunication,
 } from '@/modules/bharosa/comms/communications.js'
 import { listPublicFeed } from '@/modules/bharosa/feed/feed.js'
+import { parseRegisterBody, parseUnregisterBody, registerDevice, unregisterDevice } from '@/modules/bharosa/push/devices.js'
+import { answerResolution, completeThreadEvidence, getThread, issueThreadEvidenceUploadUrl, postMessage } from '@/modules/bharosa/aiflow/thread.js'
 import { translateTexts } from '@/modules/bharosa/ai/translation.js'
+import { isInsideTelangana } from '@/lib/serviceArea.js'
+import { reverseGeocode } from '@/lib/reverseGeocode.js'
 import { handleGuideTurn } from '@/modules/bharosa/guide/agent.js'
 import { sarvamConfigured, synthesizeSpeech, transcribeSpeech } from '@/modules/bharosa/guide/sarvam.js'
 import { listGuideMessages, loadGuideSession } from '@/modules/bharosa/guide/store.js'
@@ -85,6 +91,14 @@ function citizenLang(req: Request): Language {
 }
 
 const CONSENT_TEXT_VERSION = 'v1'
+// Telugu wording needs a native-speaker review before launch (checklist C36).
+const AI_DISCLOSURE = {
+  version: 'ai-v1',
+  text: {
+    en: 'Your complaint will be handled by Bharosa AI, an automated assistant. It may ask you questions and, with your approval, draft messages to authorities for you. Customer support (people) steps in for emergencies. Please do not share Aadhaar or bank details in messages.',
+    te: 'మీ ఫిర్యాదును భరోసా AI, ఒక ఆటోమేటెడ్ సహాయకుడు, నిర్వహిస్తుంది. ఇది మిమ్మల్ని ప్రశ్నలు అడగవచ్చు, మీ అనుమతితో మీ తరఫున అధికారులకు సందేశాలను సిద్ధం చేయవచ్చు. అత్యవసర పరిస్థితులలో కస్టమర్ సపోర్ట్ (మనుషులు) జోక్యం చేసుకుంటారు. దయచేసి సందేశాలలో ఆధార్ లేదా బ్యాంక్ వివరాలను పంచుకోకండి.',
+  },
+}
 
 // ---------------------------------------------------------------------------
 // Public (no login)
@@ -114,6 +128,8 @@ router.get(
         text_version: CONSENT_TEXT_VERSION,
         required: ['terms', 'privacy'],
         optional: ['share_with_authority', 'whatsapp_updates', 'contact_by_phone', 'public_status', 'location_exact', 'media_use'],
+        // Shown only when the AI flow is on; granting `ai_assistant` is what puts a complaint on the AI flow.
+        ai_assistant: settings.flow.aiOnly ? { type: 'ai_assistant', text_version: AI_DISCLOSURE.version, text: AI_DISCLOSURE.text } : null,
       },
       evidence: { max_files: 10 },
       categories: cats.rows,
@@ -122,6 +138,7 @@ router.get(
         verification_call: settings.verification.callAfterCreate,
         public_dashboard: true,
         feed: true,
+        ai_only_flow: settings.flow.aiOnly,
       },
     })
   }),
@@ -221,6 +238,15 @@ function publicCitizen(c: ReturnType<typeof citizenFromReq>) {
 const citizen = Router()
 citizen.use(requireCitizen)
 
+citizen.get('/geocode/reverse', rateLimit({ windowMs: 60_000, max: 10, key: (r) => `geo:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  const lat = Number(req.query.lat)
+  const lng = Number(req.query.lng)
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    throw new HttpError(400, 'lat and lng are required', 'LOCATION_INVALID')
+  }
+  const inside = isInsideTelangana(lat, lng)
+  res.json({ in_service_area: inside, address: inside ? await reverseGeocode(lat, lng, req.query.lang === 'te' ? 'te' : 'en') : null })
+}))
 citizen.get('/me', route(async (req, res) => {
   res.json({ citizen: publicCitizen(citizenFromReq(req)) })
 }))
@@ -237,6 +263,17 @@ citizen.patch('/me', route(async (req, res) => {
     email,
   })
   res.json({ citizen: updated ? publicCitizen(updated) : null })
+}))
+
+// Push notification devices (Firebase token of this phone)
+citizen.put('/devices', rateLimit({ windowMs: 60_000, max: 20, key: (r) => `device:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  const c = citizenFromReq(req)
+  await registerDevice({ orgId: c.organization_id, ownerType: 'citizen', ownerId: c.id, ...parseRegisterBody(req.body ?? {}) })
+  res.json({ ok: true })
+}))
+citizen.post('/devices/unregister', rateLimit({ windowMs: 60_000, max: 20, key: (r) => `device:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  await unregisterDevice({ ownerType: 'citizen', ownerId: citizenFromReq(req).id, ...parseUnregisterBody(req.body ?? {}) })
+  res.json({ ok: true })
 }))
 
 // Submissions (intake wizard)
@@ -294,8 +331,28 @@ citizen.post('/cases/:id/reopen', route(async (req, res) => {
   await reopenCase(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {})
   res.json({ ok: true })
 }))
+// AI-only flow: bot <-> citizen thread (only for cases with flow = 'ai')
+citizen.get('/cases/:id/thread', route(async (req, res) => {
+  res.json(await getThread(citizenFromReq(req), uuidParam(req, 'id'), citizenLang(req)))
+}))
+citizen.post('/cases/:id/messages', rateLimit({ windowMs: 60_000, max: 12, key: (r) => `aimsg:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  res.status(201).json(await postMessage(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
+}))
+citizen.post('/cases/:id/resolution', rateLimit({ windowMs: 60_000, max: 10, key: (r) => `resolution:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  res.json(await answerResolution(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
+}))
+citizen.post('/cases/:id/evidence/upload-url', rateLimit({ windowMs: 60_000, max: 20, key: (r) => `aiev:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  res.json(await issueThreadEvidenceUploadUrl(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
+}))
+citizen.post('/cases/:id/evidence', rateLimit({ windowMs: 60_000, max: 20, key: (r) => `aiev2:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  res.status(201).json(await completeThreadEvidence(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}))
+}))
 citizen.put('/cases/:id/consents', route(async (req, res) => {
   res.json(await updateCaseConsents(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}, clientIp(req)))
+}))
+
+citizen.post('/cases/:id/social-post', rateLimit({ windowMs: 60_000, max: 5, key: (r) => `post:${citizenFromReq(r).id}` }), route(async (req, res) => {
+  res.status(201).json(await requestSocialPost(citizenFromReq(req), uuidParam(req, 'id'), req.body ?? {}, clientIp(req)))
 }))
 
 // Citizen-approved authority emails
@@ -320,6 +377,13 @@ citizen.post('/communications/:id/approve', route(async (req, res) => {
   await getMyCommunication(c, id)
   const language = req.body?.language === 'en' || req.body?.language === 'te' ? req.body.language : null
   res.json(citizenView(await approveCommunication({ orgId: c.organization_id, id, approverCitizenId: c.id, language })))
+}))
+citizen.post('/communications/:id/mark-sent', route(async (req, res) => {
+  const c = citizenFromReq(req)
+  const id = uuidParam(req, 'id')
+  await getMyCommunication(c, id)
+  await markSelfSent({ orgId: c.organization_id, id, citizenId: c.id })
+  res.json({ ok: true })
 }))
 citizen.post('/communications/:id/reject', route(async (req, res) => {
   const c = citizenFromReq(req)

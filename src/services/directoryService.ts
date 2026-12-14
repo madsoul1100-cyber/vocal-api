@@ -1,5 +1,5 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
-import { isPostgresMode, dbQuery } from '@/lib/db.js'
+import { createDbClient } from '@/lib/dbClient.js'
+import { dbQuery } from '@/lib/db.js'
 
 const WRITE_ROLES = ['super_admin', 'central_support']
 
@@ -24,6 +24,8 @@ export interface DirectoryContact {
   availability_notes: string | null
   internal_notes: string | null
   verification_status: string
+  /** Official office that citizens can pick as a recipient of a grievance email. */
+  is_public_authority: boolean
   active: boolean
 }
 
@@ -31,10 +33,7 @@ export async function listDirectoryContacts(
   orgId: string,
   opts: { search?: string; status?: string } = {},
 ): Promise<{ contacts: DirectoryContact[]; count: number }> {
-  if (isPostgresMode()) {
-    return listDirectoryContactsPg(orgId, opts)
-  }
-  return listDirectoryContactsSupabase(orgId, opts)
+  return listDirectoryContactsPg(orgId, opts)
 }
 
 async function listDirectoryContactsPg(
@@ -72,7 +71,7 @@ async function listDirectoryContactsPg(
 
   const res = await dbQuery<DirectoryContact>(
     `SELECT id, contact_name, organization_name, role_designation, phone, phone_alternate,
-            email, availability_notes, internal_notes, verification_status, active
+            email, availability_notes, internal_notes, verification_status, is_public_authority, active
      FROM directory_contacts
      WHERE ${where}
      ORDER BY contact_name ASC
@@ -81,43 +80,6 @@ async function listDirectoryContactsPg(
   )
 
   return { contacts: res.rows, count }
-}
-
-async function listDirectoryContactsSupabase(
-  orgId: string,
-  opts: { search?: string; status?: string },
-): Promise<{ contacts: DirectoryContact[]; count: number }> {
-  const supabase = createSupabaseServiceClient()
-  let query = supabase
-    .from('directory_contacts')
-    .select(
-      'id, contact_name, organization_name, role_designation, phone, phone_alternate, email, availability_notes, internal_notes, verification_status, active',
-      { count: 'exact' },
-    )
-    .eq('organization_id', orgId)
-    .eq('active', true)
-    .order('contact_name', { ascending: true })
-    .limit(200)
-
-  if (opts.status && opts.status !== 'all') {
-    query = query.eq('verification_status', opts.status)
-  }
-
-  if (opts.search) {
-    const safe = opts.search
-      .replace(/[,()."'\\]/g, ' ')
-      .replace(/[%_]/g, '\\$&')
-      .trim()
-      .slice(0, 100)
-    if (safe) {
-      query = query.or(
-        `contact_name.ilike.%${safe}%,organization_name.ilike.%${safe}%,role_designation.ilike.%${safe}%`,
-      )
-    }
-  }
-
-  const { data, count } = await query
-  return { contacts: (data ?? []) as DirectoryContact[], count: count ?? 0 }
 }
 
 // --- v2 list (pagination, keyword, category) ---
@@ -135,6 +97,10 @@ export interface DirectoryListV2Options {
 
 export interface DirectoryContactV2 extends DirectoryContact {
   categories: string[]
+  /** Areas this office covers (none = state-wide). */
+  territories: { id: string; name: string }[]
+  /** Issue types this office handles (matched against the case category). */
+  handles: string[]
 }
 
 export interface DirectoryListV2Result {
@@ -209,43 +175,103 @@ async function attachContactCategories(
 
   const ids = contacts.map((c) => c.id)
 
-  if (isPostgresMode()) {
-    const tagRes = await dbQuery<{ contact_id: string; tag_value: string }>(
-      `SELECT contact_id, tag_value
-       FROM directory_contact_tags
-       WHERE tag_type = 'category' AND contact_id = ANY($1::uuid[])
-       ORDER BY tag_value ASC`,
-      [ids],
-    )
-    const byContact = new Map<string, string[]>()
-    for (const row of tagRes.rows) {
-      const list = byContact.get(row.contact_id) ?? []
-      list.push(row.tag_value)
-      byContact.set(row.contact_id, list)
-    }
-    return contacts.map((c) => ({
-      ...c,
-      categories: byContact.get(c.id) ?? [],
-    }))
-  }
-
-  const supabase = createSupabaseServiceClient()
-  const { data: tags } = await supabase
-    .from('directory_contact_tags')
-    .select('contact_id, tag_value')
-    .eq('tag_type', 'category')
-    .in('contact_id', ids)
-
+  const tagRes = await dbQuery<{ contact_id: string; tag_value: string }>(
+    `SELECT contact_id, tag_value
+     FROM directory_contact_tags
+     WHERE tag_type = 'category' AND contact_id = ANY($1::uuid[])
+     ORDER BY tag_value ASC`,
+    [ids],
+  )
   const byContact = new Map<string, string[]>()
-  for (const row of tags ?? []) {
-    const list = byContact.get(row.contact_id as string) ?? []
-    list.push(row.tag_value as string)
-    byContact.set(row.contact_id as string, list)
+  for (const row of tagRes.rows) {
+    const list = byContact.get(row.contact_id) ?? []
+    list.push(row.tag_value)
+    byContact.set(row.contact_id, list)
   }
+  const areaRes = await dbQuery<{ contact_id: string; id: string; name: string }>(
+    `SELECT dct.contact_id, t.id, t.name FROM directory_contact_territories dct
+     JOIN territories t ON t.id = dct.territory_id
+     WHERE dct.contact_id = ANY($1::uuid[]) ORDER BY t.name`,
+    [ids],
+  )
+  const handleRes = await dbQuery<{ contact_id: string; tag_value: string }>(
+    `SELECT contact_id, tag_value FROM directory_contact_tags
+     WHERE tag_type = 'issue_type' AND contact_id = ANY($1::uuid[]) ORDER BY tag_value`,
+    [ids],
+  )
+  const areas = new Map<string, { id: string; name: string }[]>()
+  for (const r of areaRes.rows) areas.set(r.contact_id, [...(areas.get(r.contact_id) ?? []), { id: r.id, name: r.name }])
+  const handles = new Map<string, string[]>()
+  for (const r of handleRes.rows) handles.set(r.contact_id, [...(handles.get(r.contact_id) ?? []), r.tag_value])
   return contacts.map((c) => ({
     ...c,
     categories: byContact.get(c.id) ?? [],
+    territories: areas.get(c.id) ?? [],
+    handles: handles.get(c.id) ?? [],
   }))
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const MAX_AREAS = 10
+const MAX_HANDLES = 10
+
+/** `undefined` = not sent (leave as is); an Error message = invalid. */
+export function parseAreaIds(raw: unknown): string[] | undefined | { error: string } {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.length > MAX_AREAS || !raw.every((x) => typeof x === 'string' && UUID_RE.test(x))) {
+    return { error: `territory_ids must be up to ${MAX_AREAS} ids` }
+  }
+  return [...new Set(raw as string[])]
+}
+
+export function parseHandles(raw: unknown): string[] | undefined | { error: string } {
+  if (raw === undefined) return undefined
+  if (!Array.isArray(raw) || raw.length > MAX_HANDLES || !raw.every((x) => typeof x === 'string')) {
+    return { error: `handles must be up to ${MAX_HANDLES} short texts` }
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const x of raw as string[]) {
+    const v = x.trim().slice(0, 80)
+    if (v && !seen.has(v.toLowerCase())) { seen.add(v.toLowerCase()); out.push(v) }
+  }
+  return out
+}
+
+/** Replaces the areas and issue-type tags of a contact. Areas must belong to the org. */
+async function saveContactRouting(orgId: string, contactId: string, areas: string[] | undefined, handles: string[] | undefined) {
+  if (areas) {
+    if (areas.length) {
+      const ok = await dbQuery(`SELECT 1 FROM territories WHERE organization_id = $1 AND id = ANY($2::uuid[])`, [orgId, areas])
+      if (ok.rowCount !== areas.length) return 'One or more areas do not exist'
+    }
+    await dbQuery(`DELETE FROM directory_contact_territories WHERE contact_id = $1`, [contactId])
+    if (areas.length) {
+      await dbQuery(`INSERT INTO directory_contact_territories (contact_id, territory_id) SELECT $1, unnest($2::uuid[])`, [contactId, areas])
+    }
+  }
+  if (handles) {
+    await dbQuery(`DELETE FROM directory_contact_tags WHERE contact_id = $1 AND tag_type = 'issue_type'`, [contactId])
+    if (handles.length) {
+      await dbQuery(`INSERT INTO directory_contact_tags (contact_id, tag_type, tag_value) SELECT $1, 'issue_type', unnest($2::text[])`, [contactId, handles])
+    }
+  }
+  return null
+}
+
+/** Area picker for the directory form: flat search over the org's territories, nearest to the top of the hierarchy first. */
+export async function searchDirectoryAreas(orgId: string, search: string, limit = 20) {
+  const q = search.trim().replace(/[%_\\]/g, '').slice(0, 60)
+  const r = await dbQuery<{ id: string; name: string; level: string; parent: string | null }>(
+    `SELECT t.id, t.name, l.label AS level, p.name AS parent
+     FROM territories t
+     JOIN territory_level_definitions l ON l.id = t.level_definition_id
+     LEFT JOIN territories p ON p.id = t.parent_territory_id
+     WHERE t.organization_id = $1 AND t.active = true AND ($2 = '' OR t.name ILIKE $3)
+     ORDER BY l.level_order, t.name LIMIT $4`,
+    [orgId, q, `%${q}%`, Math.min(50, Math.max(1, limit))],
+  )
+  return r.rows.map((a) => ({ id: a.id, name: a.name, level: a.level, parent: a.parent }))
 }
 
 function appendDirectoryV2Filters(
@@ -319,7 +345,7 @@ async function listDirectoryContactsV2Pg(
             directory_contacts.phone, directory_contacts.phone_alternate,
             directory_contacts.email, directory_contacts.availability_notes,
             directory_contacts.internal_notes, directory_contacts.verification_status,
-            directory_contacts.active
+            directory_contacts.is_public_authority, directory_contacts.active
      FROM directory_contacts
      WHERE ${where}
      ORDER BY directory_contacts.contact_name ASC
@@ -334,72 +360,11 @@ async function listDirectoryContactsV2Pg(
   }
 }
 
-async function listDirectoryContactsV2Supabase(
-  orgId: string,
-  opts: DirectoryListV2Options,
-): Promise<DirectoryListV2Result> {
-  const supabase = createSupabaseServiceClient()
-  const selectBase =
-    'id, contact_name, organization_name, role_designation, phone, phone_alternate, email, availability_notes, internal_notes, verification_status, active'
-
-  let select = selectBase
-  if (opts.category) {
-    select = `${selectBase}, directory_contact_tags!inner(tag_type, tag_value)`
-  }
-
-  let query = supabase
-    .from('directory_contacts')
-    .select(select, { count: 'exact' })
-    .eq('organization_id', orgId)
-    .eq('active', true)
-    .order('contact_name', { ascending: true })
-    .range(opts.offset, opts.offset + opts.limit - 1)
-
-  if (opts.status && opts.status !== 'all') {
-    query = query.eq('verification_status', opts.status)
-  }
-
-  if (opts.category) {
-    const safe = opts.category.replace(/[%_]/g, '\\$&')
-    query = query
-      .eq('directory_contact_tags.tag_type', 'category')
-      .ilike('directory_contact_tags.tag_value', `%${safe}%`)
-  }
-
-  if (opts.keyword) {
-    const safe = opts.keyword.replace(/[%_]/g, '\\$&')
-    query = query.or(
-      `contact_name.ilike.%${safe}%,organization_name.ilike.%${safe}%,role_designation.ilike.%${safe}%,email.ilike.%${safe}%,phone.ilike.%${safe}%,phone_alternate.ilike.%${safe}%`,
-    )
-  }
-
-  const { data, count, error } = await query
-  if (error) {
-    throw new Error(error.message)
-  }
-
-  const rows = ((data ?? []) as unknown as Array<Record<string, unknown>>).map((record) => {
-    const { directory_contact_tags: _tags, ...rest } = record
-    return rest as unknown as DirectoryContact
-  })
-
-  const contacts = await attachContactCategories(rows)
-  const total = count ?? 0
-
-  return {
-    contacts,
-    pagination: buildDirectoryV2Pagination(opts.offset, opts.limit, total),
-  }
-}
-
 export async function listDirectoryContactsV2(
   orgId: string,
   opts: DirectoryListV2Options,
 ): Promise<DirectoryListV2Result> {
-  if (isPostgresMode()) {
-    return listDirectoryContactsV2Pg(orgId, opts)
-  }
-  return listDirectoryContactsV2Supabase(orgId, opts)
+  return listDirectoryContactsV2Pg(orgId, opts)
 }
 
 export async function createDirectoryContact(
@@ -421,7 +386,12 @@ export async function createDirectoryContact(
     ? String(body.verification_status)
     : 'unverified'
 
-  const supabase = createSupabaseServiceClient()
+  const areas = parseAreaIds(body.territory_ids)
+  const handles = parseHandles(body.handles)
+  const bad = [areas, handles].find((x) => x && !Array.isArray(x)) as { error: string } | undefined
+  if (bad) return { ok: false as const, status: 400, error: bad.error }
+
+  const dbClient = createDbClient()
   const insert = {
     organization_id: user.organization_id,
     contact_name,
@@ -433,16 +403,23 @@ export async function createDirectoryContact(
     availability_notes: clean(body.availability_notes, 500),
     internal_notes: clean(body.internal_notes, 1000),
     verification_status,
+    is_public_authority: body.is_public_authority === true,
     active: true,
     created_by: user.id,
   }
 
-  const { data, error } = await supabase.from('directory_contacts').insert(insert).select('id').single()
+  const { data, error } = await dbClient.from('directory_contacts').insert(insert).select('id').single()
   if (error || !data) {
     return { ok: false as const, status: 500, error: error?.message ?? 'Insert failed' }
   }
 
-  await supabase.from('audit_logs').insert({
+  const routingError = await saveContactRouting(user.organization_id, data.id as string, areas as string[] | undefined, handles as string[] | undefined)
+  if (routingError) {
+    await dbClient.from('directory_contacts').delete().eq('id', data.id)
+    return { ok: false as const, status: 400, error: routingError }
+  }
+
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'directory_contact_created',
     entity_type: 'directory_contact',
@@ -464,8 +441,8 @@ export async function updateDirectoryContact(
     return { ok: false as const, status: 403, error: 'Insufficient role' }
   }
 
-  const supabase = createSupabaseServiceClient()
-  const { data: current } = await supabase
+  const dbClient = createDbClient()
+  const { data: current } = await dbClient
     .from('directory_contacts')
     .select('id, organization_id')
     .eq('id', contactId)
@@ -490,6 +467,8 @@ export async function updateDirectoryContact(
   if ('availability_notes' in body) updates.availability_notes = clean(body.availability_notes, 500)
   if ('internal_notes' in body) updates.internal_notes = clean(body.internal_notes, 1000)
 
+  if (typeof body.is_public_authority === 'boolean') updates.is_public_authority = body.is_public_authority
+
   if (
     typeof body.verification_status === 'string' &&
     ['unverified', 'verified', 'outdated'].includes(body.verification_status)
@@ -497,7 +476,12 @@ export async function updateDirectoryContact(
     updates.verification_status = body.verification_status
   }
 
-  const { error } = await supabase
+  const areas = parseAreaIds(body.territory_ids)
+  const handles = parseHandles(body.handles)
+  const bad = [areas, handles].find((x) => x && !Array.isArray(x)) as { error: string } | undefined
+  if (bad) return { ok: false as const, status: 400, error: bad.error }
+
+  const { error } = await dbClient
     .from('directory_contacts')
     .update(updates)
     .eq('id', contactId)
@@ -505,7 +489,10 @@ export async function updateDirectoryContact(
 
   if (error) return { ok: false as const, status: 500, error: error.message }
 
-  await supabase.from('audit_logs').insert({
+  const routingError = await saveContactRouting(user.organization_id, contactId, areas as string[] | undefined, handles as string[] | undefined)
+  if (routingError) return { ok: false as const, status: 400, error: routingError }
+
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'directory_contact_updated',
     entity_type: 'directory_contact',
@@ -526,8 +513,8 @@ export async function archiveDirectoryContact(
     return { ok: false as const, status: 403, error: 'Insufficient role' }
   }
 
-  const supabase = createSupabaseServiceClient()
-  const { data: current } = await supabase
+  const dbClient = createDbClient()
+  const { data: current } = await dbClient
     .from('directory_contacts')
     .select('id, organization_id')
     .eq('id', contactId)
@@ -538,7 +525,7 @@ export async function archiveDirectoryContact(
   }
 
   const now = new Date().toISOString()
-  const { error } = await supabase
+  const { error } = await dbClient
     .from('directory_contacts')
     .update({
       active: false,
@@ -552,7 +539,7 @@ export async function archiveDirectoryContact(
 
   if (error) return { ok: false as const, status: 500, error: error.message }
 
-  await supabase.from('audit_logs').insert({
+  await dbClient.from('audit_logs').insert({
     organization_id: user.organization_id,
     event_type: 'directory_contact_archived',
     entity_type: 'directory_contact',

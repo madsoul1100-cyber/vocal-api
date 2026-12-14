@@ -6,6 +6,7 @@ import {
   createDirectoryContact,
   listDirectoryContactsV2,
   parseDirectoryV2ListQuery,
+  searchDirectoryAreas,
   updateDirectoryContact,
 } from '@/services/directoryService.js'
 import { listCatalogs, queryCatalog } from '@/modules/bharosa/directory/catalog.js'
@@ -74,6 +75,17 @@ router.get('/', requireAuth, async (req, res) => {
     const message = err instanceof Error ? err.message : 'Directory list failed'
     res.status(500).json({ error: message })
   }
+})
+
+/** Areas for the contact form's coverage picker (staff who can edit the directory). */
+router.get('/areas', requireAuth, async (req, res) => {
+  const user = (req as typeof req & { vocalUser: VocalUser }).vocalUser
+  if (!canWriteDirectory(user.roles?.name)) {
+    res.status(403).json({ error: 'Insufficient role' })
+    return
+  }
+  const search = typeof req.query.search === 'string' ? req.query.search : ''
+  res.json({ areas: await searchDirectoryAreas(user.organization_id, search) })
 })
 
 router.post('/', requireAuth, async (req, res) => {

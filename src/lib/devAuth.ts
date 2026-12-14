@@ -1,4 +1,4 @@
-import { createSupabaseServiceClient } from '@/lib/supabase.js'
+import { createDbClient } from '@/lib/dbClient.js'
 
 const USER_SELECT = '*, roles(*), organizations(name)'
 
@@ -19,11 +19,11 @@ export function isDevAuthBypassEnabled(): boolean {
  * Prefer DEV_USER_ID; else first super_admin in ORG_ID; else any active user in org.
  */
 export async function getDevBypassVocalUser() {
-  const supabase = createSupabaseServiceClient()
+  const dbClient = createDbClient()
   const devUserId = process.env.DEV_USER_ID?.trim()
 
   if (devUserId) {
-    const { data } = await supabase
+    const { data } = await dbClient
       .from('users')
       .select(USER_SELECT)
       .eq('id', devUserId)
@@ -33,7 +33,7 @@ export async function getDevBypassVocalUser() {
   }
 
   const orgId = process.env.ORG_ID?.trim()
-  let query = supabase.from('users').select(USER_SELECT).eq('active', true).limit(25)
+  let query = dbClient.from('users').select(USER_SELECT).eq('active', true).limit(25)
   if (orgId) query = query.eq('organization_id', orgId)
 
   const { data: users } = await query

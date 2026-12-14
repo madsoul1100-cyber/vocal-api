@@ -1,0 +1,31 @@
+# Local dev stack: Postgres + Floci (local AWS emulator for S3 / SES).
+#   npm run dev:stack:up      start
+#   npm run dev:bootstrap     schema + seeds + bucket (refuses non-local DATABASE_URL)
+#   npm run dev:stack:down    stop (data kept in the named volume)
+# Credentials below are dev-only and not secret.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: vocal_dev
+    ports:
+      # Host port 5434: 5432 is Dugout's Postgres, 5433 is Jai Telangana's.
+      - '5434:5432'
+    volumes:
+      - vocal_dev_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres -d vocal_dev']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  floci:
+    image: floci/floci:latest
+    ports:
+      - '4566:4566'
+    # Uses the image's built-in healthcheck (a custom wget check failed: no wget in image).
+
+volumes:
+  vocal_dev_pg:

@@ -8,7 +8,7 @@
  *   1. Clone this repo to a new branch / new repo for the client.
  *   2. Edit the values in `TENANT_CONFIG` below.
  *   3. Replace `/public/logo.svg` with the client's logo.
- *   4. Set up a new Supabase/Vercel/Clerk project, populate env vars,
+ *   4. Set up a new database/hosting/auth project, populate env vars,
  *      and run the seed scripts (see README).
  *
  * Anything that varies between tenants MUST live here. If you find a

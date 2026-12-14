@@ -18,7 +18,7 @@ const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY ?? ''
 // Default to a current GA model. `google/gemini-2.5-flash-preview` 404s on
 // OpenRouter now that preview aliases were retired — override via
 // OPENROUTER_MODEL env if you want a specific model.
-const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL ?? 'google/gemini-2.5-flash'
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL ?? 'google/gemini-3.8-flash'
 
 export type AmplifyLanguage = 'english' | 'telugu'
 

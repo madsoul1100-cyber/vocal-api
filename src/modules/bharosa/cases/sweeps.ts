@@ -3,6 +3,10 @@ import { getBharosaSettings } from '../settings.js'
 import { createEscalation } from './escalations.js'
 import { createDraftCommunication, resolveRecipients, type CommunicationRow } from '../comms/communications.js'
 import { findEscalationContact } from '../directory/routing.js'
+import { realertStaleAiEscalations } from '../aiflow/alerts.js'
+import { followUpQuietAiCases } from '../aiflow/followups.js'
+import { sendFlowThresholdAlerts } from '../aiflow/monitor.js'
+import { isAiTicket, tellCitizenAuthorityTrouble } from '../aiflow/authority.js'
 
 async function threadText(threadKey: string | null): Promise<string | null> {
   if (!threadKey) return null
@@ -42,7 +46,11 @@ export async function sweepFollowUps(orgId: string): Promise<{ drafted: number; 
     const closed = await dbQuery(`SELECT 1 FROM tickets WHERE id = $1 AND stage = 'closed'`, [comm.ticket_id])
     if (closed.rowCount) continue
     const prior = await threadText(comm.thread_key)
+    const ai = await isAiTicket(comm.ticket_id)
     const approvalBy = comm.approval_by === 'citizen' ? 'citizen' : 'staff'
+    const office = comm.recipients_json.find((r) => r.kind === 'to')?.office ?? comm.recipients_json.find((r) => r.kind === 'to')?.name ?? null
+    // AI-flow keys start with `aiflow:` so the support alert sweeps pick them up.
+    const key = (k: string) => (ai ? `aiflow:${k}` : k)
 
     if (comm.follow_up_count < settings.followUp.intervalsHours.length) {
       try {
@@ -56,7 +64,7 @@ export async function sweepFollowUps(orgId: string): Promise<{ drafted: number; 
         await createEscalation({
           orgId, ticketId: comm.ticket_id, communicationId: comm.id, target: 'gro', trigger: 'no_reply',
           reason: `No reply from authority; follow-up could not be drafted: ${err instanceof Error ? err.message : String(err)}`,
-          createdByAgent: 'follow_up_agent', dedupeKey: `followup_failed:${comm.id}`,
+          createdByAgent: 'follow_up_agent', dedupeKey: key(`followup_failed:${comm.id}`),
         })
       }
       continue
@@ -72,21 +80,24 @@ export async function sweepFollowUps(orgId: string): Promise<{ drafted: number; 
       })
       const draft = await createDraftCommunication({
         orgId, ticketId: comm.ticket_id, taskId: comm.task_id, format: 'escalation_email', recipients,
-        language: comm.language === 'te' ? 'te' : 'en', approvalBy: 'staff',
+        // In the AI flow nobody on staff reviews this: the citizen approves it like their other authority mail.
+        language: comm.language === 'te' ? 'te' : 'en', approvalBy: ai ? 'citizen' : 'staff',
         escalationLevel: comm.escalation_level + 1, priorThread: prior,
       })
-      await createEscalation({
+      const authorityEsc = await createEscalation({
         orgId, ticketId: comm.ticket_id, taskId: comm.task_id, communicationId: draft.id, target: 'authority',
         level: comm.escalation_level + 1, trigger: 'no_reply', targetContactId: higher.id,
         reason: `No reply after ${comm.follow_up_count} follow-ups. Escalation email to ${higher.contact_name} drafted for approval.`,
         createdByAgent: 'escalation_agent', dedupeKey: `authority_escalation:${comm.thread_key ?? comm.id}`,
       })
+      if (ai && authorityEsc) await tellCitizenAuthorityTrouble(orgId, comm.ticket_id, 'silent_escalated', office)
     } else {
-      await createEscalation({
+      const escId = await createEscalation({
         orgId, ticketId: comm.ticket_id, taskId: comm.task_id, communicationId: comm.id, target: 'gro', trigger: 'no_reply',
         reason: `No reply after ${comm.follow_up_count} follow-ups and no higher authority with email in the directory. GRO decision needed.`,
-        createdByAgent: 'escalation_agent', dedupeKey: `no_reply_gro:${comm.thread_key ?? comm.id}`,
+        createdByAgent: 'escalation_agent', dedupeKey: key(`no_reply_gro:${comm.thread_key ?? comm.id}`),
       })
+      if (ai && escId) await tellCitizenAuthorityTrouble(orgId, comm.ticket_id, 'silent_support', office)
     }
     escalated++
   }
@@ -104,11 +115,28 @@ export async function sweepEscalations(orgId: string): Promise<Record<string, nu
     if (id) counts[k] = (counts[k] ?? 0) + 1
   }
 
+  try {
+    const realerted = await realertStaleAiEscalations(orgId)
+    if (realerted) counts.ai_realert = realerted
+  } catch (err) {
+    // A bad alert setting must never stop the SLA, overdue-task and no-reply checks below.
+    console.error('[sweeps] AI re-alert failed:', err instanceof Error ? err.message : err)
+  }
+  const thresholdAlerts = await sendFlowThresholdAlerts(orgId)
+  if (thresholdAlerts) counts.ai_threshold_alert = thresholdAlerts
+  try {
+    const q = await followUpQuietAiCases(orgId)
+    if (q.reminded) counts.ai_reminder = q.reminded
+    if (q.closed) counts.ai_auto_closed = q.closed
+  } catch (err) {
+    console.error('[sweeps] AI follow-ups failed:', err instanceof Error ? err.message : err)
+  }
+
   const overdue = await dbQuery<{ id: string; title: string; ticket_id: string | null; owner_name: string | null }>(
     `SELECT t.id, t.title, u.full_name AS owner_name,
             (SELECT tt.ticket_id FROM task_tickets tt WHERE tt.task_id = t.id LIMIT 1) AS ticket_id
      FROM tasks t LEFT JOIN users u ON u.id = t.owner_user_id
-     WHERE t.organization_id = $1 AND t.status IN ('unassigned','assigned','picked_up','in_progress') AND t.due_at IS NOT NULL
+     WHERE t.organization_id = $1 AND t.status IN ('unassigned','assigned','picked_up','in_progress') AND t.due_at IS NOT NULL AND COALESCE(t.created_by_agent,'') <> 'planner'
        AND t.due_at + make_interval(secs => t.sla_paused_seconds) < now()
      LIMIT 200`,
     [orgId],
@@ -125,7 +153,7 @@ export async function sweepEscalations(orgId: string): Promise<Record<string, nu
     `SELECT t.id, t.title, t.status, (SELECT tt.ticket_id FROM task_tickets tt WHERE tt.task_id = t.id LIMIT 1) AS ticket_id
      FROM tasks t
      WHERE t.organization_id = $1 AND t.status IN ('assigned','picked_up','in_progress')
-       AND t.updated_at < now() - make_interval(hours => $2::int)
+       AND COALESCE(t.created_by_agent,'') <> 'planner' AND t.updated_at < now() - make_interval(hours => $2::int)
      LIMIT 200`,
     [orgId, settings.escalation.taskInactivityHours],
   )
@@ -139,7 +167,7 @@ export async function sweepEscalations(orgId: string): Promise<Record<string, nu
 
   const unassigned = await dbQuery<{ id: string; title: string; ticket_id: string | null }>(
     `SELECT t.id, t.title, (SELECT tt.ticket_id FROM task_tickets tt WHERE tt.task_id = t.id LIMIT 1) AS ticket_id
-     FROM tasks t WHERE t.organization_id = $1 AND t.status = 'unassigned' AND t.created_at < now() - interval '24 hours' LIMIT 200`,
+     FROM tasks t WHERE t.organization_id = $1 AND t.status = 'unassigned' AND COALESCE(t.created_by_agent,'') <> 'planner' AND t.created_at < now() - interval '24 hours' LIMIT 200`,
     [orgId],
   )
   for (const t of unassigned.rows) {

@@ -11,7 +11,7 @@ app.listen(port, () => {
   const db = describeDatabaseBackend()
   console.log(`vocal-api listening on http://localhost:${port}`)
   console.log(
-    `  database: ${db}${isPostgresMode() ? ' (DATABASE_URL)' : ' (SUPABASE_URL — set DATABASE_URL on the server to use RDS)'}`,
+    `  database: ${db}${isPostgresMode() ? ' (DATABASE_URL)' : ' (set DATABASE_URL to the PostgreSQL / RDS connection string)'}`,
   )
   if (isDevAuthBypassEnabled()) {
     console.warn(

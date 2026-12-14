@@ -14,6 +14,7 @@ import { notifyCitizen } from '../comms/citizenNotify.js'
 import { summarizeInboundReply } from '../ai/responseSummaryAgent.js'
 import { refreshDueFeeds } from '../feed/feed.js'
 import { processEmailSubmission } from '../citizen/submissions.js'
+import { runCaseReview } from '../aiflow/orchestrator.js'
 
 type Handler = (job: JobRow) => Promise<unknown>
 
@@ -80,6 +81,7 @@ async function maybeGeneratePlan(job: JobRow) {
 const HANDLERS: Record<JobType, Handler> = {
   structure_submission: (job) => processEmailSubmission(need(job, 'submission_id')),
   post_case_create: postCaseCreate,
+  ai_case_review: (job) => runCaseReview(needOrg(job), need(job, 'ticket_id')),
   verification_call: async (job) =>
     typeof job.payload.check_id === 'string'
       ? retryAutomatedCall(job.payload.check_id)
@@ -91,7 +93,7 @@ const HANDLERS: Record<JobType, Handler> = {
   generate_resolution_plan: maybeGeneratePlan,
   send_communication: (job) => deliverCommunication(needOrg(job), need(job, 'communication_id')),
   summarize_inbound_reply: (job) => summarizeInboundReply(need(job, 'communication_id')),
-  notify_citizen: (job) => notifyCitizen(need(job, 'case_event_id')),
+  notify_citizen: (job) => notifyCitizen(need(job, 'case_event_id'), job.attempts),
   sweep_follow_ups: (job) => sweepFollowUps(needOrg(job)),
   sweep_escalations: (job) => sweepEscalations(needOrg(job)),
   refresh_directory_sources: (job) => refreshDueDirectorySources(job.organization_id),

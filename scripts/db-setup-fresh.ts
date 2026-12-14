@@ -16,8 +16,8 @@ dotenv.config()
 dotenv.config({ path: '.env.local', override: true })
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const migrationsDir = path.resolve(__dirname, '../supabase/migrations')
-const schemaPath = path.resolve(__dirname, '../supabase/schema.sql')
+const migrationsDir = path.resolve(__dirname, '../db/migrations')
+const schemaPath = path.resolve(__dirname, '../db/schema.sql')
 
 const APP_TABLES = [
   'organizations',
@@ -88,11 +88,11 @@ async function countAppTables(pool: pg.Pool): Promise<number> {
 
 async function applySchemaSql(pool: pg.Pool) {
   if (!fs.existsSync(schemaPath)) {
-    console.error('supabase/schema.sql not found. Run: npm run db:build-schema')
+    console.error('db/schema.sql not found. Run: npm run db:build-schema')
     process.exit(1)
   }
   const sql = fs.readFileSync(schemaPath, 'utf8')
-  console.log('Applying supabase/schema.sql...')
+  console.log('Applying db/schema.sql...')
   const client = await pool.connect()
   try {
     await client.query('BEGIN')

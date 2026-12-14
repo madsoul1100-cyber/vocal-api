@@ -47,6 +47,8 @@ Send `X-Org-Slug: <org slug>` on every `/v2/public/*` call (or `?org=<slug>`). I
 ### Language
 - Supported: `te` (Telugu, default) and `en`.
 - Public endpoints accept `?lang=te|en` or `Accept-Language`. Citizen endpoints default to the citizen's `preferred_language`.
+- **AI text is bilingual.** At lodge time the AI writes the case title and summary (`structured_facts_json`), each plan step (title and steps, in `tasks.solution_json.i18n`) and the plan chat message (`case_ai_messages.body_i18n`, migration 033) in both `en` and `te`. The citizen endpoints (`/cases`, `/cases/:id`, `/cases/:id/thread`, subtask update, tracking) pick by `lang`. Cases or plans created before this have one language and keep returning it.
+- **Staff `?lang=te|en`** is honored by `GET /v2/bharosa/cases/:id` (`title`, `normalized_summary`), `GET /v2/bharosa/ai-cases/:id/thread` (plan message) and `GET /v2/bharosa/escalations` (`ticket_title`). Without it, text is returned as written. The generic `/v2/tickets` lists and worker queues are not localized.
 - All citizen-facing labels (status names, hints, timeline text) come **already translated** from the API — render them as-is. Only your own UI chrome needs i18n strings.
 - Fonts: make sure a Telugu-capable font is loaded (e.g. Noto Sans Telugu).
 
@@ -60,6 +62,9 @@ All errors are JSON:
 ### Pagination
 List endpoints take `?page=1&limit=25` (max 100) and return `page`, `limit`, and usually `count`.
 
+### Location
+`GET /v2/public/geocode/reverse?lat&lng&lang` → `{ in_service_area, address }`. Address from OpenStreetMap Nominatim (~1 req/s policy; 10/min per citizen; `400 LOCATION_INVALID`). A paid geocoder is advisable for heavy production use. A GPS `issue_location` outside Telangana returns `422 OUTSIDE_SERVICE_AREA` on submission create and patch.
+
 ### Citizen status (what citizens see)
 The backend maps internal ticket stages to six citizen statuses (from the flow):
 
@@ -71,6 +76,8 @@ The backend maps internal ticket stages to six citizen statuses (from the flow):
 | `on_hold` | On hold | నిలిపివేయబడింది |
 | `resolved` | Resolved | పరిష్కరించబడింది |
 | `cancelled` | Closed without resolution | పరిష్కారం లేకుండా మూసివేయబడింది |
+
+`on_hold` cases with sub-status `suspected_fake_spam_review` or `support_required_from_specialist` project to `in_verification` with the hint "Our support team is checking your complaint."
 
 Every case response includes a `status` block ready for a stepper:
 ```json
@@ -266,7 +273,7 @@ This is the "email the authorities directly" feature from the flow. The AI draft
    Show as selectable cards (max 3). If `uncertain`, show `message` and a "Let the team decide" option, which just skips this step.
 2. **Generate draft** → `POST /v2/public/cases/:id/authority-email`
    `{ "contact_ids": ["…"], "share_name": true, "language": "te", "note": "optional extra instruction to the AI" }`
-   → communication (below). Errors: `NO_RECIPIENT`, `ALREADY_DRAFTED` (409), max 5/min.
+   → communication (below). Optional `tone`: informative, urgent, formal, empathetic or neutral (other values fall back to neutral). Errors: `NO_RECIPIENT`, `ALREADY_DRAFTED` (409), max 5/min.
 3. **Review screen** shows `subject`, `body`, and recipients:
    - **Language switch:** `translations` holds both versions, `{ "en": { "subject", "body" }, "te": { … } }`. Switching shows the other version instantly.
    - **Edit:** `PATCH /v2/public/communications/:id { "subject?", "body?", "language?" }`. This returns a **new version with a new id**, so always use the returned id afterwards.
@@ -299,6 +306,23 @@ Citizens can email a complaint to `complaints@<inbound domain>`. The AI structur
    - `CLAIM_TAKEN` (409): another account claimed it.
    - `ALREADY_CONFIRMED` (409): it was already submitted.
 3. Continue the normal wizard from **Step 3 (photos)** or **Step 4 (review)** using the submission `id`, then confirm (Step 5).
+
+### Push notifications (Firebase Cloud Messaging)
+
+The app registers its FCM token; the backend pushes citizen-visible case updates to the citizen's devices. **A no-op until Firebase credentials are configured** (nothing fails, `result_json.push` is `"disabled"`).
+
+| Call | Body | Result |
+|---|---|---|
+| `PUT /v2/public/devices` (citizen JWT) | `{ "token", "platform": "ios"\|"android"\|"web", "language"?: "en"\|"te" }` | `{ "ok": true }` |
+| `POST /v2/public/devices/unregister` (citizen JWT) | `{ "token" }` | `{ "ok": true }` |
+| `PUT /v2/devices` and `POST /v2/devices/unregister` (staff JWT) | same bodies | same. Staff tokens are stored; sending to staff is not built yet. |
+
+- `token` is 20 to 4096 characters. Registering is an upsert by token: a token that belonged to another owner (shared phone, new login) moves to the caller. Call it on every app start and whenever FCM refreshes the token. Unregister on sign-out (only the caller's own row is removed; unknown tokens are fine).
+- **Push payload:** notification `title` (app name) and `body` (`<ticket number>: <event text>`, at most 160 characters) plus data `{ "type": "case_update", "ticket_id": "<uuid>" }`. Open the case when the user taps it. The text is in the citizen's `preferred_language` (fallback Telugu), the same wording as the WhatsApp and SMS update.
+- **When it sends:** from the `notify_citizen` job, on its first attempt only (a retry for a failed WhatsApp/SMS never repeats the push), independent of the WhatsApp/SMS opt-in. Internal events and events the citizen caused are not sent.
+- **Config (names only):** `FIREBASE_SERVICE_ACCOUNT_JSON` (inline service-account JSON) or `GOOGLE_APPLICATION_CREDENTIALS` (path to the file). iOS also needs the APNs key uploaded in the Firebase console.
+- **Token cleanup:** a token Firebase reports as `registration-token-not-registered` or `invalid-registration-token` is deleted. Other send errors are logged (never the token) and swallowed.
+- **Storage:** table `device_tokens` (migration 034).
 
 ---
 
@@ -528,5 +552,6 @@ Useful tiles, all available from the endpoints above:
 - **Automated verification calls:** the voice-agent provider isn't chosen yet. Calls run as an assisted (manual) queue with the AI script, which works today.
 - **Email sending:** SES production access, the sender domain, the inbound domain MX + receipt rule → SNS → `/webhooks/bharosa/ses`, and the intake address `complaints@<inbound domain>`.
 - **WhatsApp update templates:** approved Twilio content templates (te/en) for messages outside the 24-hour window.
+- **Push notifications:** create the Firebase project, set `FIREBASE_SERVICE_ACCOUNT_JSON` (or `GOOGLE_APPLICATION_CREDENTIALS`) on the API, and upload the Apple APNs key in Firebase. Until then push is a no-op. Apply migration 034 (`device_tokens`) before deploying.
 
 Frontend can build everything against a dev API with `OTP_DELIVERY_MODE=console` (OTP shown in the response) and `EMAIL_DELIVERY_MODE=console`.

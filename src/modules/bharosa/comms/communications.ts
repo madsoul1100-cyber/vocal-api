@@ -7,9 +7,10 @@ import { recordCaseEvent } from '../cases/events.js'
 import { createEscalation } from '../cases/escalations.js'
 import { enqueueJob } from '../jobs/queue.js'
 import { getBharosaSettings } from '../settings.js'
-import { runContentAgent, type ContentFormat } from '../ai/contentAgent.js'
+import { PLATFORM_LIMIT, runContentAgent, type CitizenTone, type ContentFormat, type SocialPlatform } from '../ai/contentAgent.js'
 import { replyToForThread, sendEmail } from './emailProvider.js'
 import { sendWhatsApp } from './whatsapp.js'
+import { communicationTexts, moderateDraft, type ModerationResult } from './moderation.js'
 
 export type CommChannel = 'email' | 'whatsapp' | 'sms' | 'letter' | 'social_post'
 export type CommPurpose =
@@ -36,6 +37,8 @@ export interface CommunicationRow {
   purpose: CommPurpose
   status: string
   approval_by: 'citizen' | 'staff' | 'none'
+  /** platform = we send it (SES); self = the citizen sends it with a copy / mailto / share link. */
+  delivery_mode: 'platform' | 'self'
   language: string
   subject: string | null
   body: string | null
@@ -140,6 +143,13 @@ async function addCommEvent(commId: string, type: string, extra: { userId?: stri
   )
 }
 
+/** Moderation of what is stored on a communication right now (all language versions). */
+async function moderationOf(c: CommunicationRow): Promise<ModerationResult> {
+  const { flow } = await getBharosaSettings(c.organization_id)
+  const terms = Array.isArray(flow.moderationBlockTerms) ? flow.moderationBlockTerms.filter((t): t is string => typeof t === 'string') : []
+  return moderateDraft(communicationTexts(c), { recipientEmails: c.recipients_json.map((r) => r.email).filter((e): e is string => !!e), blockTerms: terms })
+}
+
 export async function getCommunication(orgId: string, id: string): Promise<CommunicationRow> {
   const res = await dbQuery<CommunicationRow>(`SELECT * FROM communications WHERE id = $1 AND organization_id = $2`, [id, orgId])
   if (!res.rows[0]) throw new HttpError(404, 'Communication not found')
@@ -154,13 +164,18 @@ export async function createDraftCommunication(args: {
   recipients: Recipient[]
   language: 'en' | 'te'
   approvalBy: 'citizen' | 'staff'
+  deliveryMode?: 'platform' | 'self'
   createdByUserId?: string | null
   createdByCitizenId?: string | null
   taskId?: string | null
   followUpOf?: CommunicationRow | null
   escalationLevel?: number
   instructions?: string | null
+  instructionsFromCitizen?: boolean
   priorThread?: string | null
+  /** Social posts only: where the citizen will post it (default X). */
+  platform?: SocialPlatform
+  tone?: CitizenTone
 }): Promise<CommunicationRow> {
   const channel = FORMAT_TO_CHANNEL[args.format]
   if (channel === 'email' && !args.recipients.some((r) => r.email)) {
@@ -179,15 +194,24 @@ export async function createDraftCommunication(args: {
     priorThread: args.priorThread,
     followUpNumber,
     instructions: args.instructions,
+    instructionsFromCitizen: args.instructionsFromCitizen,
+    platform: args.platform,
+    tone: args.tone,
   })
+  const platform: SocialPlatform = args.platform ?? 'x'
+  if (args.format === 'social_post') {
+    // Keep every language version inside the platform's limit (X allows 280 characters).
+    const limit = PLATFORM_LIMIT[platform]
+    for (const v of Object.values(content.versions)) if (v.body.length > limit) v.body = `${v.body.slice(0, limit - 1).trimEnd()}…`
+  }
   const primary = content.versions[args.language]
   const threadKey = args.followUpOf?.thread_key ?? (channel === 'email' ? newThreadKey() : null)
 
   const res = await dbQuery<CommunicationRow>(
     `INSERT INTO communications (organization_id, ticket_id, task_id, channel, direction, purpose, status, approval_by,
         language, subject, body, translations_json, recipients_json, thread_key, follow_up_of_id, follow_up_count,
-        escalation_level, ai_run_id, created_by_user_id, created_by_citizen_id, summary_json)
-     VALUES ($1,$2,$3,$4,'outbound',$5,'pending_approval',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+        escalation_level, ai_run_id, created_by_user_id, created_by_citizen_id, summary_json, delivery_mode)
+     VALUES ($1,$2,$3,$4,'outbound',$5,'pending_approval',$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
      RETURNING *`,
     [
       args.orgId, args.ticketId, args.taskId ?? null, channel, FORMAT_TO_PURPOSE[args.format], args.approvalBy,
@@ -195,11 +219,33 @@ export async function createDraftCommunication(args: {
       threadKey, args.followUpOf?.id ?? null, args.followUpOf ? followUpNumber : 0,
       args.escalationLevel ?? args.followUpOf?.escalation_level ?? 1, runId,
       args.createdByUserId ?? null, args.createdByCitizenId ?? null,
-      JSON.stringify({ format: args.format, ai_fallback: fallback, warnings: content.warnings }),
+      JSON.stringify({ format: args.format, ai_fallback: fallback, warnings: content.warnings, ...(args.format === 'social_post' ? { platform } : {}), ...(args.tone ? { tone: args.tone } : {}) }),
+      // A citizen's social post is never sent by us: they post it from their own account.
+      channel === 'social_post' && args.approvalBy === 'citizen' ? 'self' : (args.deliveryMode ?? 'platform'),
     ],
   )
   const comm = res.rows[0]
   await addCommEvent(comm.id, 'created', { userId: args.createdByUserId, citizenId: args.createdByCitizenId, data: { ai_run_id: runId, fallback } })
+  let mod: ModerationResult = { blocked: false, reasons: [], warnings: [] }
+  try {
+    mod = await moderationOf(comm)
+  } catch (err) {
+    // Approval and sending re-check, so a failure here only leaves the stored result empty.
+    console.error('[comms] moderation failed on create:', err instanceof Error ? err.message : err)
+  }
+  await dbQuery(`UPDATE communications SET summary_json = COALESCE(summary_json, '{}'::jsonb) || $2::jsonb WHERE id = $1`, [comm.id, JSON.stringify({ moderation: mod })])
+  comm.summary_json = { ...(comm.summary_json as Record<string, unknown> | null), moderation: mod } as typeof comm.summary_json
+  if (mod.blocked) {
+    await addCommEvent(comm.id, 'moderation_blocked', { data: { reasons: mod.reasons } })
+    const flow = await dbQuery<{ flow: string }>(`SELECT flow FROM tickets WHERE id = $1`, [args.ticketId])
+    if (flow.rows[0]?.flow === 'ai') {
+      await createEscalation({
+        orgId: args.orgId, ticketId: args.ticketId, target: 'gro', trigger: 'ai_uncertain',
+        reason: `An outgoing AI draft was blocked by the content rules (${mod.reasons.join(', ')}). Edit or reject it.`,
+        createdByAgent: 'content_agent', dedupeKey: `aiflow:draft_blocked:${args.ticketId}`,
+      })
+    }
+  }
   await recordCaseEvent({
     orgId: args.orgId,
     ticketId: args.ticketId,
@@ -244,16 +290,20 @@ export async function editCommunication(args: {
   const res = await dbQuery<CommunicationRow>(
     `INSERT INTO communications (organization_id, ticket_id, task_id, channel, direction, purpose, status, approval_by,
         language, subject, body, translations_json, recipients_json, thread_key, version, previous_version_id,
-        follow_up_of_id, follow_up_count, escalation_level, ai_run_id, created_by_user_id, created_by_citizen_id, summary_json)
+        follow_up_of_id, follow_up_count, escalation_level, ai_run_id, created_by_user_id, created_by_citizen_id, summary_json, delivery_mode)
      SELECT organization_id, ticket_id, task_id, channel, direction, purpose, 'pending_approval', approval_by,
         $2, $3, $4, $5, $6, thread_key, version + 1, id,
         follow_up_of_id, follow_up_count, escalation_level, ai_run_id, created_by_user_id, created_by_citizen_id,
-        COALESCE(summary_json, '{}'::jsonb) || jsonb_build_object('human_edited', true)
+        COALESCE(summary_json, '{}'::jsonb) || jsonb_build_object('human_edited', true), delivery_mode
      FROM communications WHERE id = $1
      RETURNING *`,
     [old.id, language, subject, body, JSON.stringify(translations), JSON.stringify(recipients)],
   )
   const next = res.rows[0]
+  // The old result described the old text: re-check, so a fixed draft can be approved and a worsened one is flagged.
+  const mod = await moderationOf(next)
+  await dbQuery(`UPDATE communications SET summary_json = COALESCE(summary_json, '{}'::jsonb) || $2::jsonb WHERE id = $1`, [next.id, JSON.stringify({ moderation: mod })])
+  next.summary_json = { ...(next.summary_json as Record<string, unknown> | null), moderation: mod } as typeof next.summary_json
   await addCommEvent(next.id, 'edited', { userId: args.editorUserId, citizenId: args.editorCitizenId, data: { previous_version_id: old.id } })
   if (old.ai_run_id) {
     await dbQuery(`UPDATE ai_runs SET review_decision = 'edited', reviewed_at = now(), reviewed_by = $2 WHERE id = $1 AND review_decision IS NULL`, [
@@ -292,6 +342,12 @@ export async function approveCommunication(args: {
     subject = comm.translations_json[args.language].subject ?? subject
     body = comm.translations_json[args.language].body
   }
+  // Check the version that will be sent (an approver may have picked another language).
+  const mod = await moderationOf({ ...comm, subject, body })
+  if (mod.blocked) {
+    await addCommEvent(comm.id, 'moderation_blocked', { userId: args.approverUserId, citizenId: args.approverCitizenId, data: { reasons: mod.reasons, at: 'approve', language } })
+    throw new HttpError(422, 'This draft cannot be sent as written. Edit it or ask for a new draft.', 'DRAFT_BLOCKED')
+  }
 
   const res = await dbQuery<CommunicationRow>(
     `UPDATE communications SET status = 'approved', approved_by_user_id = $3, approved_by_citizen_id = $4, approved_at = now(),
@@ -300,6 +356,13 @@ export async function approveCommunication(args: {
     [comm.id, args.orgId, args.approverUserId ?? null, args.approverCitizenId ?? null, language, subject, body],
   )
   const approved = res.rows[0]
+  if (approved.delivery_mode === 'self' && approved.channel === 'email' && approved.ticket_id) {
+    // Platform mail gets this footer on send; self-sent mail needs the same case reference so the authority can match it.
+    const [settings, ticket] = await Promise.all([getBharosaSettings(args.orgId), dbQuery<{ ticket_number: string | null }>(`SELECT ticket_number FROM tickets WHERE id = $1`, [approved.ticket_id])])
+    const footer = footerFor(approved.language, settings.email.footer, ticket.rows[0]?.ticket_number ?? null)
+    await dbQuery(`UPDATE communications SET summary_json = COALESCE(summary_json, '{}'::jsonb) || $2::jsonb WHERE id = $1`, [approved.id, JSON.stringify({ handoff_footer: footer })])
+    approved.summary_json = { ...(approved.summary_json as Record<string, unknown> | null), handoff_footer: footer } as typeof approved.summary_json
+  }
   await addCommEvent(comm.id, 'approved', { userId: args.approverUserId, citizenId: args.approverCitizenId, data: { language } })
   if (comm.ai_run_id) {
     await dbQuery(`UPDATE ai_runs SET review_decision = COALESCE(review_decision, 'accepted'), reviewed_at = now(), reviewed_by = COALESCE(reviewed_by, $2) WHERE id = $1`, [
@@ -320,7 +383,7 @@ export async function approveCommunication(args: {
       data: { channel: comm.channel, purpose: comm.purpose, language },
     })
   }
-  if (approved.channel === 'email' || approved.channel === 'whatsapp' || approved.channel === 'sms') {
+  if (approved.delivery_mode === 'platform' && (approved.channel === 'email' || approved.channel === 'whatsapp' || approved.channel === 'sms')) {
     await dbQuery(`UPDATE communications SET status = 'queued' WHERE id = $1`, [comm.id])
     await addCommEvent(comm.id, 'queued')
     await enqueueJob({ type: 'send_communication', orgId: args.orgId, payload: { communication_id: comm.id }, idempotencyKey: `send:${comm.id}` })
@@ -348,6 +411,19 @@ export async function markSentManually(args: { orgId: string; id: string; userId
   if (comm.ticket_id) await afterSent(args.orgId, { ...comm, status: 'sent' })
 }
 
+/** The citizen says they sent a self-delivery message (email, post) themselves. */
+export async function markSelfSent(args: { orgId: string; id: string; citizenId: string }) {
+  const comm = await getCommunication(args.orgId, args.id)
+  if (comm.delivery_mode !== 'self') throw new HttpError(409, 'This message is sent by us, not by you', 'NOT_SELF_DELIVERY')
+  if (comm.approval_by !== 'citizen' || comm.created_by_citizen_id !== args.citizenId) throw new HttpError(403, 'Not your message')
+  if (comm.status !== 'approved') throw new HttpError(409, 'Approve the message first', 'NOT_APPROVED')
+  // Conditional update: two quick taps must not both run the after-send steps.
+  const won = await dbQuery(`UPDATE communications SET status = 'sent', sent_at = now(), provider = 'self', updated_at = now() WHERE id = $1 AND status = 'approved' RETURNING id`, [comm.id])
+  if (!won.rowCount) return
+  await addCommEvent(comm.id, 'sent', { citizenId: args.citizenId, provider: 'self' })
+  if (comm.ticket_id) await afterSent(args.orgId, { ...comm, status: 'sent', sent_at: new Date().toISOString() })
+}
+
 function footerFor(lang: string, settingsFooter: { en: string; te: string }, ticketNumber: string | null): string {
   const f = lang === 'te' ? settingsFooter.te : settingsFooter.en
   return `\n\n--\n${f}${ticketNumber ? `\nRef: ${ticketNumber}` : ''}`
@@ -358,6 +434,12 @@ export async function deliverCommunication(orgId: string, id: string): Promise<{
   const comm = await getCommunication(orgId, id)
   if (['sent', 'delivered', 'bounced', 'received'].includes(comm.status)) return { status: comm.status }
   if (comm.status !== 'queued' && comm.status !== 'approved') throw new Error(`Communication ${id} not approved (status=${comm.status})`)
+  const sendCheck = await moderationOf(comm)
+  if (sendCheck.blocked) {
+    await addCommEvent(comm.id, 'moderation_blocked', { data: { reasons: sendCheck.reasons, at: 'send' } })
+    await dbQuery(`UPDATE communications SET status = 'failed', updated_at = now() WHERE id = $1`, [comm.id])
+    return { status: 'failed' }
+  }
   const settings = await getBharosaSettings(orgId)
   const ticket = comm.ticket_id
     ? (await dbQuery<{ ticket_number: string; citizen_name: string | null }>(
@@ -423,7 +505,8 @@ async function afterSent(orgId: string, comm: CommunicationRow) {
   const settings = await getBharosaSettings(orgId)
   const isAuthorityThread = ['authority_complaint', 'follow_up', 'escalation'].includes(comm.purpose)
 
-  if (isAuthorityThread && comm.channel === 'email') {
+  // Self-sent mail has no reply thread on our side, so we do not schedule follow-ups for it.
+  if (isAuthorityThread && comm.channel === 'email' && comm.delivery_mode !== 'self') {
     const intervals = settings.followUp.intervalsHours
     const nextIdx = comm.follow_up_count
     // After the last follow-up, one more check runs so the sweep can escalate.
@@ -437,7 +520,7 @@ async function afterSent(orgId: string, comm: CommunicationRow) {
     }
   }
 
-  if (comm.task_id && isAuthorityThread) {
+  if (comm.task_id && isAuthorityThread && comm.delivery_mode !== 'self') {
     await dbQuery(
       `UPDATE tasks SET status = 'waiting_for_reply', updated_at = now() WHERE id = $1 AND status NOT IN ('closed','cancelled')`,
       [comm.task_id],
@@ -534,11 +617,20 @@ export async function recordProviderEvent(args: {
     }
     if (comm.ticket_id) {
       await dbQuery(`UPDATE tickets SET routing_status = 'bounced' WHERE id = $1`, [comm.ticket_id])
-      await createEscalation({
+      // AI-flow cases: an `aiflow:` key makes the support alert and re-alert sweeps pick it up, and the citizen is told.
+      const authority = await import('../aiflow/authority.js')
+      const ai = await authority.isAiTicket(comm.ticket_id)
+      // A provider retry after support already resolved this bounce must not open it (and message the citizen) again.
+      if (ai && (await dbQuery(`SELECT 1 FROM escalations WHERE dedupe_key = $1`, [`aiflow:bounce:${comm.id}`])).rowCount) return { matched: true }
+      const escId = await createEscalation({
         orgId: comm.organization_id, ticketId: comm.ticket_id, communicationId: comm.id, target: 'gro', trigger: 'bounce',
         reason: `Email to ${[...bounced].join(', ') || 'authority'} bounced. Correct the contact and resend.`,
-        createdByAgent: 'delivery', dedupeKey: `bounce:${comm.id}`,
+        createdByAgent: 'delivery', dedupeKey: `${ai ? 'aiflow:' : ''}bounce:${comm.id}`,
       })
+      if (ai && escId) {
+        const to = comm.recipients_json.find((r) => r.kind === 'to')
+        await authority.tellCitizenAuthorityTrouble(comm.organization_id, comm.ticket_id, 'bounce', to?.office ?? to?.name ?? null)
+      }
     }
   }
   return { matched: true }
@@ -666,13 +758,16 @@ export async function listApprovalQueue(orgId: string, limit: number, offset: nu
 
 /** Citizen-safe projection of a communication. */
 export function citizenView(c: CommunicationRow) {
+  const blocked = !!(c.summary_json as { moderation?: { blocked?: boolean } } | null)?.moderation?.blocked
   return {
     id: c.id,
     channel: c.channel,
     direction: c.direction,
     purpose: c.purpose,
     status: c.status,
-    needs_your_approval: c.approval_by === 'citizen' && c.status === 'pending_approval',
+    needs_your_approval: c.approval_by === 'citizen' && c.status === 'pending_approval' && !blocked,
+    /** The content rules stopped this draft; the citizen cannot approve it. Support is told on AI-flow cases. */
+    blocked,
     language: c.language,
     subject: c.direction === 'outbound' ? c.subject : null,
     body: c.direction === 'outbound' ? c.body : null,
@@ -682,8 +777,38 @@ export function citizenView(c: CommunicationRow) {
         ? c.recipients_json.map((r) => ({ name: r.name, office: r.office, designation: r.designation, email: r.email, kind: r.kind }))
         : [],
     reply_summary: c.direction === 'inbound' ? (c.summary_json as { citizen_summary?: unknown } | null)?.citizen_summary ?? null : null,
+    delivery_mode: c.delivery_mode,
+    platform: (c.summary_json as { platform?: string } | null)?.platform ?? null,
+    tone: (c.summary_json as { tone?: string } | null)?.tone ?? null,
+    handoff: selfHandoff(c),
     sent_at: c.sent_at,
     delivered_at: c.delivered_at,
     created_at: c.created_at,
   }
+}
+
+/** Share link per platform. Only X and WhatsApp take ready text in a link; for Facebook and Instagram the app copies the text and opens the site. */
+export function socialHandoff(platform: SocialPlatform, text: string) {
+  const q = encodeURIComponent(text)
+  switch (platform) {
+    case 'x': return { kind: 'social_post', platform, text, share_url: `https://x.com/intent/post?text=${q}`, open_url: null }
+    case 'whatsapp': return { kind: 'social_post', platform, text, share_url: `https://wa.me/?text=${q}`, open_url: null }
+    case 'facebook': return { kind: 'social_post', platform, text, share_url: null, open_url: 'https://www.facebook.com/' }
+    case 'instagram': return { kind: 'social_post', platform, text, share_url: null, open_url: 'https://www.instagram.com/' }
+  }
+}
+
+/** What the citizen needs to send a self-delivery message: recipients, text, and a mailto / share link. */
+function selfHandoff(c: CommunicationRow) {
+  if (c.delivery_mode !== 'self' || c.direction !== 'outbound' || !['approved', 'sent'].includes(c.status)) return null
+  const body = c.body ?? ''
+  if (c.channel === 'social_post') return socialHandoff((c.summary_json as { platform?: SocialPlatform } | null)?.platform ?? 'x', body)
+  const to = c.recipients_json.filter((r) => r.kind === 'to' && r.email).map((r) => r.email!)
+  const cc = c.recipients_json.filter((r) => r.kind === 'cc' && r.email).map((r) => r.email!)
+  const subject = c.subject ?? ''
+  const full = `${body}${(c.summary_json as { handoff_footer?: string } | null)?.handoff_footer ?? ''}`
+  const q = [`subject=${encodeURIComponent(subject)}`, cc.length ? `cc=${encodeURIComponent(cc.join(','))}` : '', `body=${encodeURIComponent(full)}`].filter(Boolean).join('&')
+  const mailto = `mailto:${to.map(encodeURIComponent).join(',')}?${q}`
+  // Mail apps cut very long links: past ~1800 characters the app should offer "copy" instead.
+  return { kind: 'email', to, cc, subject, body: full, mailto_url: mailto.length <= 1800 ? mailto : null }
 }

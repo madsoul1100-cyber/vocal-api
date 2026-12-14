@@ -3,6 +3,7 @@ import { dbQuery } from '@/lib/db.js'
 export type JobType =
   | 'structure_submission'
   | 'post_case_create'
+  | 'ai_case_review'
   | 'verification_call'
   | 'route_case'
   | 'generate_resolution_plan'

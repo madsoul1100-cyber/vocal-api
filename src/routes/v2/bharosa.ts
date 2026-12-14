@@ -47,6 +47,10 @@ import {
   recordManualVerification,
   startVerificationCall,
 } from '@/modules/bharosa/cases/verification.js'
+import { convertToHuman, getThreadForSupport, supportReply } from '@/modules/bharosa/aiflow/support.js'
+import { factsText, optionalLanguage } from '@/modules/bharosa/i18nText.js'
+import { getFlowMonitor } from '@/modules/bharosa/aiflow/monitor.js'
+import { listPolicies, resetPolicy, savePolicy } from '@/modules/bharosa/aiflow/policyAdmin.js'
 import { createEscalation, listEscalations, updateEscalationStatus } from '@/modules/bharosa/cases/escalations.js'
 import { suggestAuthorities } from '@/modules/bharosa/directory/routing.js'
 import {
@@ -137,7 +141,7 @@ router.get('/cases/:id', route(async (req, res) => {
   const t = (
     await dbQuery<Record<string, unknown> & { stage: string; sub_status: string; outcome: string | null; verification_status: string | null }>(
       `SELECT t.id, t.ticket_number, t.title, t.normalized_summary, t.original_issue_text, t.stage, t.sub_status, t.outcome,
-              t.source_channel, t.language, t.severity, t.critical_flag, t.verification_status, t.verified_at, t.routing_status,
+              t.source_channel, t.language, t.flow, t.severity, t.critical_flag, t.verification_status, t.verified_at, t.routing_status,
               t.structured_facts_json, t.citizen_confirmed_at, t.public_status_enabled, t.reopened_count, t.citizen_feedback_json,
               t.location_text, t.latitude, t.longitude, t.issue_location_source, t.issue_location_precision_m,
               t.reporter_location_text, t.reporter_latitude, t.reporter_longitude, t.reporter_location_source,
@@ -158,7 +162,7 @@ router.get('/cases/:id', route(async (req, res) => {
     listPlans(orgId, id),
     listTasks({ orgId, user: { ...user, roles: { name: 'central_support' } }, ticketId: id, limit: 100, offset: 0 }),
     listCommunicationsForTicket(orgId, id),
-    listEscalations({ orgId, ticketId: id, limit: 50, offset: 0 }),
+    listEscalations({ orgId, ticketId: id, lang: optionalLanguage(req.query.lang), limit: 50, offset: 0 }),
     dbQuery(
       `SELECT DISTINCT ON (consent_type) consent_type, granted, created_at FROM citizen_consents
        WHERE ticket_id = $1 OR (ticket_id IS NULL AND citizen_id = (SELECT citizen_id FROM tickets WHERE id = $1))
@@ -167,7 +171,12 @@ router.get('/cases/:id', route(async (req, res) => {
     ),
   ])
   res.json({
-    case: { ...t, citizen_status: projectCitizenStatus(t) },
+    case: {
+      ...t,
+      title: factsText(t.structured_facts_json, 'title', optionalLanguage(req.query.lang), t.title as string),
+      normalized_summary: factsText(t.structured_facts_json, 'summary', optionalLanguage(req.query.lang), t.normalized_summary as string | null),
+      citizen_status: projectCitizenStatus(t),
+    },
     verification_checks: checks,
     plans,
     tasks: tasks.tasks,
@@ -515,7 +524,7 @@ router.get('/escalations', route(async (req, res) => {
   const { limit, offset, page } = pageParams(req.query as Record<string, unknown>)
   const out = await listEscalations({
     orgId: user.organization_id, status: str(req.query.status, 20) ?? 'open', target: str(req.query.target, 20),
-    ticketId: uuid(req.query.ticket_id), limit, offset,
+    ticketId: uuid(req.query.ticket_id), lang: optionalLanguage(req.query.lang), limit, offset,
   })
   res.json({ ...out, page, limit })
 }))
@@ -530,6 +539,34 @@ router.post('/cases/:id/escalations', route(async (req, res) => {
     orgId: user.organization_id, ticketId: id, taskId: uuid(req.body?.task_id), target: 'gro', trigger: 'manual', reason, createdBy: user.id,
   })
   res.status(201).json({ id: escId })
+}))
+
+// AI-flow health for the last 24 hours: cases, bot failures, spend, support hand-overs, threshold breaches.
+router.get('/ai-flow/monitor', requireRoles(GRO_ROLES), route(async (req, res) => {
+  res.json(await getFlowMonitor(staffUser(req).organization_id))
+}))
+
+// Bot rules (acceptance / forbidden / tone) for the AI flow. Admin only; every save is a new version, reset = built-in rules.
+router.get('/ai-policies', requireRoles(TENANT_ADMIN_ROLES), route(async (req, res) => {
+  res.json({ policies: await listPolicies(staffUser(req).organization_id) })
+}))
+router.put('/ai-policies/:bot', requireRoles(TENANT_ADMIN_ROLES), route(async (req, res) => {
+  const user = staffUser(req)
+  res.json(await savePolicy(user.organization_id, user.id, req.params.bot, req.body ?? {}))
+}))
+router.post('/ai-policies/:bot/reset', requireRoles(TENANT_ADMIN_ROLES), route(async (req, res) => {
+  res.json(await resetPolicy(staffUser(req).organization_id, req.params.bot))
+}))
+
+// AI-flow cases handed to customer support: read the conversation, reply, or move the case to the human flow.
+router.get('/ai-cases/:id/thread', requireRoles(GRO_ROLES), route(async (req, res) => {
+  res.json(await getThreadForSupport(staffUser(req), caseId(req), optionalLanguage(req.query.lang)))
+}))
+router.post('/ai-cases/:id/messages', requireRoles(GRO_ROLES), route(async (req, res) => {
+  res.status(201).json(await supportReply(staffUser(req), caseId(req), req.body ?? {}))
+}))
+router.post('/ai-cases/:id/convert-to-human', requireRoles(GRO_ROLES), route(async (req, res) => {
+  res.json(await convertToHuman(staffUser(req), caseId(req), req.body ?? {}))
 }))
 
 router.post('/escalations/:escId/status', requireRoles(GRO_ROLES), route(async (req, res) => {
