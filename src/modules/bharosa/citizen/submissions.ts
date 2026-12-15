@@ -266,6 +266,10 @@ export async function structureSubmission(citizen: CitizenRow, id: string) {
   return structureLoaded(await loadOwnSubmission(citizen, id))
 }
 
+function notAComplaint() {
+  return new HttpError(422, 'This does not look like a complaint. Describe the problem, where it is, and who it affects.', 'NOT_A_COMPLAINT')
+}
+
 export async function structureLoaded(sub: SubmissionRow) {
   const id = sub.id
   if (!['draft', 'structured'].includes(sub.status)) throw new HttpError(409, 'Submission already confirmed')
@@ -281,6 +285,8 @@ export async function structureLoaded(sub: SubmissionRow) {
     answers: sub.citizen_answers_json,
     evidenceCount: evidence.length,
   })
+  // Pre-ticket gate. A fallback result (model down) is unjudged, so it is not blocked here.
+  if (!fallback && facts.is_civic_issue === false) throw notAComplaint()
   await dbQuery(
     `UPDATE submissions SET structured_json = $2, ai_run_id = $3, status = 'structured', updated_at = now() WHERE id = $1`,
     [id, JSON.stringify(facts), runId],
@@ -347,6 +353,8 @@ async function convertSubmission(
   if (sub.status !== 'structured' || !sub.structured_json) {
     throw new HttpError(409, 'Review the AI summary first (POST /structure)', 'NOT_STRUCTURED')
   }
+
+  if (sub.structured_json.is_civic_issue === false) throw notAComplaint()
 
   const consents = Array.isArray(body.consents) ? (body.consents as Array<Record<string, unknown>>) : []
   const consentMap = new Map(consents.map((c) => [String(c.type), c.granted === true]))

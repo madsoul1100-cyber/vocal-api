@@ -88,7 +88,7 @@ Tasks:
 5. Extract issue location text, dates and any offices/officials named, exactly as written.
 6. Ask up to 3 short follow-up questions ONLY for facts needed to act (exact location, since when, how many affected, prior complaint number). Give each question in English and Telugu.
 7. "confidence" (0-1) = how sure you are about the category and location.
-8. If it is a private/personal dispute, set is_civic_issue=false with a short out_of_scope_reason.
+8. Set is_civic_issue=false with a short out_of_scope_reason when the text is NOT a real complaint: a private/personal dispute, a greeting or chit-chat ("hi", "how are you"), a test message, gibberish, a question to the assistant, or anything with no civic problem described. When false, keep title and summary short and neutral; do not invent a problem.
 
 ${GROUNDING_RULES}
 
